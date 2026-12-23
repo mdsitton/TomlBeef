@@ -88,13 +88,13 @@ if (doc.Read(input, config) case .Err(let err)) { /* ... */ }
 | Field | Default | What it limits |
 |-------|---------|----------------|
 | `MaxDepth` | `256` | Nesting depth, counted in containers from the root whatever syntax builds them: `[a.b.c]` is 3 deep, `[[a]]` 2 (the array and its table), `[a]` then `v = [[1]]` 3; scalars do not count. Reading, writing and merging walk documents recursively, so leave it set for untrusted input |
-| `MaxInputBytes` | `0` | Raw input size in bytes, including any BOM. Enforced for `Read(StringView)`, `ReadBytes()`, and `ReadFile()` (checked after the file is loaded), and for `Read(Stream)` as bytes are consumed |
+| `MaxInputBytes` | `0` | Raw input size in bytes, including any BOM. Enforced for `Read(StringView)`, `ReadBytes()`, and `ReadFile()` (from the file's size, before it is loaded), and for `Read(Stream)` as bytes are consumed |
 | `MaxStringBytes` | `0` | Byte length of any single string value after escape decoding (keys are not counted) |
 | `MaxArrayItems` | `0` | Elements in any single array, including `[[array-of-tables]]` elements |
 | `MaxTableEntries` | `0` | Keys in any single table: root, `[header]`, inline, and dotted-key implicit tables |
 | `MaxPathSegments` | `0` | Segments in a dotted key or `[table]` / `[[array]]` header path |
 | `MaxNodes` | `0` | Total value nodes: every scalar, array, and table (explicit, implicit, inline, or array element); the root table is not counted. `a = [1, 2]` is 3 nodes and `a.b.c = 1` is 3 nodes |
-| `MaxTokenBytes` | `0` | Streamed reads only (`Read(Stream)`, or `ReadFile` with `StreamBufferBytes`): the longest span the reader keeps in memory at once. That is a bare value such as a number or date, or with `PreserveStyle` a scalar value's source text (arrays and inline tables are never held whole) |
+| `MaxTokenBytes` | `0` | Streamed reads only (`Read(Stream)`, or `ReadFile` with `StreamBufferBytes`): the longest span the reader keeps in memory at once. That is a bare value such as a number or date, or with `PreserveStyle` a key or a scalar value's source text (arrays and inline tables are never held whole) |
 
 A value of `0` means unlimited for every field, including `MaxDepth`. Limits apply only to the document being parsed: in `Merge` mode they count the incoming content, not the existing document. They do not apply to programmatic mutation through `Set`/`Add`.
 
@@ -514,16 +514,18 @@ Try!(doc.Deserialize("server", config, arena));
 `TomlTable.MergeFrom` deep-copies into the destination document, so the source can be deleted afterwards:
 
 ```bf
-// Clone a whole document
+// Clone a whole document: its values
 dest.Clear();
 dest.RootTable.MergeFrom(source.RootTable);
+// or, for a document read with PreserveStyle, its comments and formats too
+Try!(dest.Read(source.Write(.. scope String()), .() { MetadataMode = .PreserveStyle }));
 
 // Copy one table into another document under a new key
 if (source.TryGetTable("server", var server))
     dest.AddTable("server_backup").MergeFrom(server);
 ```
 
-If both documents were read with `PreserveStyle`, the copied values keep their comments and formats.
+If both documents were read with `PreserveStyle`, the values `MergeFrom` copies keep their comments and formats (`Clear` drops what `dest` was read with, so a clone made with it does not).
 
 ### Date/Time Types
 
@@ -546,7 +548,7 @@ case .Err(let err): Console.Error.WriteLine($"{err}");   // Invalid date: day 31
 }
 ```
 
-Assertions in debug builds validate field ranges. Release builds trust the caller.
+The fields are public and not checked when they are assigned. A `[TomlObject]` field that holds no date or time (one never set) is an `InvalidValue` error when the object is written.
 
 ### Error Handling
 

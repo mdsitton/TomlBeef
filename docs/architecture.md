@@ -47,14 +47,12 @@ workspace startup project is `TomlTester/`.
 |---|---|
 | `TomlDocument.bf` | Public entry point: `TomlReadMode`, `MergeConflict`, `TomlReadConfig`, `TomlWriteConfig`, and `TomlDocument` (read/write, file helpers, path lookup, typed path accessors and setters, transactional read/merge orchestration) |
 | `TomlDocumentStore.bf` | Internal arena (`BumpAllocator`) that owns every string, table and array of a document |
-| `TomlTextArena.bf` | Append-only text blocks for the metadata sidecar's comments and original tokens |
 | `TomlValue.bf` | `TomlTableOrigin` enum and the non-owning `TomlValue` tagged union (`Is*`, `As*`, `TryGet*`, internal `CloneInto`, `IsSemanticallyEqualTo`) |
 | `TomlTable.bf` | `TomlTable`: an ordered map (a `TomlEntryMap`) with internal origin and sealing flags, `Set`, `MergeFrom`, validation (`Require*`, `MakeError`), and the `TomlTableEntry` proxy |
 | `TomlEntryMap.bf` | A table's entries (`TomlTableSlot`: key, value, metadata node ID) in insertion order: scanned up to 8 entries, hash-indexed past that |
 | `TomlArray.bf` | `TomlArray` (static array or array of tables) and the `TomlInputValue` scalar-input wrapper |
 | `TomlDateTime.bf` | `TomlOffsetDateTime`, `TomlLocalDateTime`, `TomlLocalDate`, `TomlLocalTime`, and the internal `TomlDateRules` (RFC 3339 validity: years 0–9999, real month lengths with leap years, times to 23:59:60, offsets within ±23:59) shared with the parser. Public fields; constructors assert the rules (a programming error is fatal), `Create` factories return `Result` for untrusted input |
-| `TomlCursor.bf` | `ITomlCursor` interface, `TomlCursorMark`, and `TomlByteCursor` (zero-copy over contiguous bytes) |
-| `TomlBufferedStreamCursor.bf` | `TomlBufferedStreamCursor` (fixed buffer, nested marks, spill) and `TomlStreamState` (incremental UTF-8 validation, I/O and size-limit flags) |
+| `TomlCursor.bf` | `ITomlCursor` interface, `TomlCursorMark`, `TomlByteCursor` (zero-copy over contiguous bytes), and `TomlWindowCursor` (over FormatCore's input cursors, for streams) |
 | `TomlParser.bf` | `TomlParserImpl<TCursor>`: fields, `Parse`, document loop, `[header]`s, key/value statements, key paths, whitespace skipping, error and limit helpers. The class is split across files with `extension TomlParserImpl<TCursor>`: |
 | `TomlParser.Values.bf` | value dispatch, strings and escapes, booleans, bare tokens, numbers |
 | `TomlParser.DateTime.bf` | offset/local date-times, dates and times |
@@ -328,8 +326,8 @@ Read(Stream) ─► TomlWindowCursor<BufferedStreamCursor<TomlText>> (same check
     whose parse cost lies elsewhere moved within ±7% from code-layout changes in the parser
     (for example ints 111 → 103, with `LooksLikeDateTime`/`ParseBareToken` taking more of the
     profile though untouched).
-  - `TomlBufferedStreamCursor` still counts columns per byte: the start of the line may already
-    have left its buffer.
+  - The stream window counts columns on request too, from a base a refill moves forward before it
+    drops the line's start.
   - With columns gone from the scan, `ScanRun` tests comment and string text **eight bytes at a
     time** (`ScanTextRun`, the go-toml technique). A word test flags any byte below 0x20, DEL, or
     the string's quote and backslash. Only a flagged word is walked byte by byte, which either
@@ -338,44 +336,21 @@ Read(Stream) ─► TomlWindowCursor<BufferedStreamCursor<TomlText>> (same check
     the byte loop. Same-build A/B against the build before on-demand columns (MB/s, plain /
     PreserveStyle): comment-only 1220 → 2900 / 533 → 680, commented config 397 → 547 / 222 → 257,
     strings 397 → 508 / 256 → 270, mixed 88 → 93 / 51.5 → 54.
-- **`TomlBufferedStreamCursor`** uses a fixed buffer of `TomlReadConfig.StreamBufferBytes` bytes
-  (default 8192, minimum 16 because the parser peeks a few bytes ahead; tests use 64 to force
-  refills) plus a spill `String`.
-  - `mMarkDepth` counts active marks. `mRetainStart` is the absolute offset of the **outermost**
-    mark. While any mark is active, bytes from `mRetainStart` onward are retained.
-  - On refill, `CompactForRefill` shifts the retained bytes to the front of the buffer. If the
-    retained region plus the requested lookahead no longer fits, the consumed part is appended to
-    `mSpill`, so the spill always holds `[mRetainStart, mBaseOffset)` and stays contiguous with the
-    buffer. The buffer never grows.
-  - `Slice` returns a direct buffer view when the mark is still buffered. Otherwise it joins the
-    spill suffix and the buffered prefix into `scratch`. Releasing the last mark clears the spill.
-  - Nesting matters because PreserveStyle marks a scalar value's whole token while inner string,
-    key and number parsing take their own marks. Arrays and inline tables are never marked: they
-    record their layout at their own separators as they are parsed (see
-    [PreserveStyle layout](#preservestyle-layout)), so a long container is not retained.
-  - `MaxTokenBytes` bounds the retained span (`CheckRetainedBytes`). It is checked before a refill,
-    against the outermost mark, which is the only time the spill grows, so the spill never exceeds
-    the limit. It is also checked in `Slice`, which catches spans shorter than the buffer. A breach
-    fails the stream like an input-size overflow, recording the position where it was detected.
-    `TryGetStreamError` then reports it instead of the parser's secondary error. In-memory cursors
-    retain nothing, so the limit is stream-only.
-- **UTF-8 validation differs by path:**
-  - String, bytes and file input: `TomlChar.ValidateUtf8` checks the whole buffer before parsing
-    (lead bytes, continuation bytes, overlongs, surrogates, values above U+10FFFF) and reports
-    `InvalidUtf8` with its line, column and offset. The check itself (`IsValidUtf8`) tracks no
-    position and skips ASCII 8 bytes at a time. Only when it fails does `LocateUtf8Error` re-scan
-    with line and column tracking to build the error, so errors are unchanged. The per-byte position
-    tracking had made this pass 12–34% of a parse on comment-heavy input (it ran over every byte).
-    With the fast pass it is under 5%, and on string input comment-only files parse ~2.4× faster
-    plain (~490 → ~1190 MB/s) and ~1.6× with PreserveStyle (~316 → ~502). A single-pass validator
-    inside the cursor (formerly O5) would now save little.
-  - Stream input: `TomlStreamState` validates bytes incrementally as each `Refill` brings them in,
-    including sequences split across refills and a sequence truncated at EOF. It records the first
-    error position (the lead byte of a bad sequence).
-  - After a stream parse finishes, stream-level state wins over any parser error, in this order:
-    size limit exceeded (`ResourceLimitExceeded`), then read error (`IoError`), then
-    `InvalidUtf8`. Parse errors caused by truncated or garbage bytes are never reported in their
-    place.
+- **Streams** go through FormatCore's `BufferedStreamCursor` behind `TomlWindowCursor` (§1a): a buffer
+  of `TomlReadConfig.StreamBufferBytes` bytes (default 8192, minimum 16).
+  - A mark keeps its span in the window, which grows for a long one. Marks nest: PreserveStyle marks
+    a scalar value's whole token while inner string, key and number parsing take their own. Arrays
+    and inline tables are never marked: they record their layout at their own separators as they are
+    parsed (see [PreserveStyle layout](#preservestyle-layout)), so a long container is not retained.
+  - `MaxTokenBytes` bounds a marked span and the lookahead. A breach stops the window like an
+    input-size overflow, and `TryGetStreamError` reports it instead of the parser's secondary error.
+    Memory input ignores it.
+- **UTF-8** is checked before the parser sees a byte, by FormatCore's validator either way: all of a
+  memory input at once (located only when it fails), each refill of a stream, sequences split across
+  refills included.
+  - An error of the stream itself (size limit, I/O, `MaxTokenBytes`, UTF-8) wins over any parser error:
+    parse errors caused by truncated bytes are never reported in its place. The document is then as
+    it was before the read, or empty when the read replaced it.
 - **BOM:** exactly one leading UTF-8 BOM is skipped. Line and column restart at 1:1 after it
   while byte offsets stay raw (they count the BOM) on every input path; the byte cursor starts at
   offset 3 instead of slicing the BOM off. A
@@ -598,7 +573,7 @@ merging with a more capable mode raises it, a lesser one never lowers it.
   merge is rejected).
 - Copies of original tokens (`mOriginalTokens`). **Source spans are never used to recover text**,
   because the input buffer or stream is gone after the parse.
-- `mText`, a `TomlTextArena` holding the text of original tokens and comments. Text is appended into
+- `mText`, a `TextArena` (FormatCore's) holding the text of original tokens and comments. Text is appended into
   16 KB blocks that never move, so the `StringView`s stored for tokens and comment lines stay valid
   as long as the sidecar, and a captured comment costs one copy instead of its own `String`. The
   parser reads a comment into one reused scratch buffer and then copies it in. Comment setters
@@ -786,7 +761,9 @@ text through `Compiler.EmitTypeBody`.
   document migrates on its next save. A type's table under a different parent is moved instead
   (removed and re-inserted under the new parent).
 - *Writing updates in place.* Scalars go through `Set`, which leaves an unchanged value (and its
-  PreserveStyle token and comments) untouched; existing sub-tables and arrays are reused
+  PreserveStyle token and comments) untouched; a float field also leaves a number that reads as its
+  value (`10` in a double field, `0.1` in a `float` one: `TomlBind.WriteFloat`), and a changed `float`
+  is written in its own shortest digits, not the double's; existing sub-tables and arrays are reused
   (`TomlTable.WriteTableAt`/`WriteArrayAt`), so keys the type does not know and their comments stay;
   list items are written by position (`TomlBind.WriteItem`/`ItemTable`) and the array trimmed to
   the list's length; a null String, object or List field removes its key. Reading a PreserveStyle
