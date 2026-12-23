@@ -1448,6 +1448,132 @@ static class TomlPreserveStyleWriterTests
 		Test.Assert(collapsedOut == "a = 1\n\nb = 2\n", scope $"Blank-line runs should collapse:\n{collapsedOut}");
 	}
 
+	/// Tables made by dotted keys are lines of the table they are written in, wherever headers and arrays
+	/// of tables define more of them: an unedited document comes back as it was, comments included.
+	[Test]
+	public static void PreserveStyle_DottedTablesAreWrittenInPlace()
+	{
+		for (let input in StringView[](
+			"a.b.c = 1\n\n[[a.b.d]]\nx = 1\n",
+			"[t]\na.b = 1\n\n[t.x]\ny = 1\n",
+			"a.b = 1\n\n[a.c]\n",
+			"a.b = 1 # note\n",
+			"# before\na.b = 1 # after\na.c.d = 2 # deeper\nz = 3\n",
+			"a.b = 1\n\n# on the header\n[a.c] # and after\nx = 1\n",
+			"a.b = 1\n\n# on the element\n[[a.c]] # and after\nx = 1\n",
+			"a.b = 1\nc = 2\n",
+			"[a.b]\nx = 1\n",
+			"[a.b.c]\n",
+			"[[a.b]]\nx = 1\n\n[[a.b]]\nx = 2\n"))
+		{
+			let doc = scope TomlDocument();
+			ReadPreserving(doc, input);
+			let output = doc.Write(.. scope String());
+			Test.Assert(output == input, scope $"Input:\n{input}\nOutput:\n{output}");
+		}
+		// Headers before the table their dotted siblings are in: regrouped, with the same data
+		for (let input in StringView[](
+			"[t.x]\ny = 1\n[t]\na.b = 1\n",
+			"[t.a.x]\nq = 1\n[t]\na.b = 1\n"))
+			AssertPreservedData(input);
+	}
+
+	/// A number written where the source had `inf` or `nan`, or beside one, stays a float.
+	[Test]
+	public static void PreserveStyle_FloatsInSpecialFormatsStayFloats()
+	{
+		let doc = scope TomlDocument();
+		for (double value in double[](1000.0, 5.0, -0.0, 0.0, 1.5, 1e300, double.PositiveInfinity))
+		{
+			ReadPreserving(doc, "a = inf\nl = [nan]\n");
+			doc.Set("a", value);
+			doc.Set("b", value);
+			Test.Assert(doc.TryGetArray("l", let list));
+			list.Add(value);
+			AssertWritesItsData(doc);
+		}
+		ReadPreserving(doc, "a = +inf\n");
+		doc.Set("a", 1000.0);
+		Test.Assert(doc.Write(.. scope String()) == "a = 1000.0\n");
+	}
+
+	/// An array of tables that was given other values has no `[[header]]` form: written inline, whole.
+	[Test]
+	public static void ArraysOfTables_WithOtherValuesAreWrittenInline()
+	{
+		for (bool preserve in bool[](false, true))
+		{
+			let doc = scope TomlDocument();
+			if (preserve)
+				ReadPreserving(doc, "[[k]]\nx = 1\n\n[t]\n[[t.k]]\ny = 2\n");
+			else
+				Test.Assert(doc.Read("[[k]]\nx = 1\n\n[t]\n[[t.k]]\ny = 2\n") case .Ok);
+			Test.Assert(doc.TryGetArray("k", let array));
+			array.Add(5);
+			Test.Assert(doc.TryGetArray("t.k", let nested));
+			nested.Add("five");
+			doc.RootTable.AddArrayOfTables("n").Add(true);
+			let output = doc.Write(.. scope String());
+			let reparsed = scope TomlDocument();
+			Test.Assert(reparsed.Read(output) case .Ok, output);
+			Test.Assert(reparsed.TryGetArray("k", let k));
+			Test.Assert(k.Count == 2 && k.GetValueAt(1) case .Integer(5), output);
+			Test.Assert(reparsed.TryGetArray("t.k", let tk));
+			Test.Assert(tk.Count == 2 && tk.GetValueAt(1).IsString, output);
+			Test.Assert(reparsed.TryGetArray("n", let n));
+			Test.Assert(n.Count == 1, output);
+		}
+	}
+
+	static void AssertPreservedData(StringView input)
+	{
+		let doc = scope TomlDocument();
+		ReadPreserving(doc, input);
+		AssertWritesItsData(doc);
+	}
+
+	/// The PreserveStyle output reads back as the same data as the canonical output of the document.
+	static void AssertWritesItsData(TomlDocument doc)
+	{
+		let output = doc.Write(.. scope String());
+		let reparsed = scope TomlDocument();
+		if (reparsed.Read(output) case .Err(let e))
+			Test.FatalError(scope $"Output does not re-parse: {e.mMessage}\n{output}");
+		Test.Assert(TomlDocumentEquals(doc, reparsed), scope $"Data changed:\n{output}");
+	}
+
+	/// The same for documents changed in code: a merge that adds dotted keys next to headers, tables
+	/// added to and emptied in a dotted table.
+	[Test]
+	public static void PreserveStyle_DottedTablesAfterEdits()
+	{
+		(StringView first, StringView layer)[?] merges = .(
+			("[z]\nq = 1\n", "a.b = 1\n"),
+			("[z]\nq = 1\n[a]\nx = 1\n", "a.b = 1\n"),
+			("[a.x]\ny = 1\n", "a.b = 1\n[[a.list]]\nn = 1\n"),
+			("a.b = 1\n", "[a.c]\nx = 1\n[z]\n"));
+		for (let merge in merges)
+		{
+			let doc = scope TomlDocument();
+			ReadPreserving(doc, merge.first);
+			ReadPreserving(doc, merge.layer, .Merge);
+			AssertWritesItsData(doc);
+		}
+		let doc = scope TomlDocument();
+		ReadPreserving(doc, "a.b = 1\na.c.d = 2\nz = 3\n");
+		Test.Assert(doc.TryGetTable("a", let a));
+		Test.Assert(doc.TryGetTable("a.c", let c));
+		a.AddTable("n");
+		AssertWritesItsData(doc);
+		c.Remove("d");
+		AssertWritesItsData(doc);
+		Test.Assert(doc.Write(.. scope String()).Contains("a.c = {}"));
+		// A comment set on a table the source gave no header is written on one
+		ReadPreserving(doc, "[s.t]\nx = 1\n");
+		Test.Assert(doc.TryGetTable("s", let s) && s.SetHeaderComment("about s"));
+		Test.Assert(doc.Write(.. scope String()) == "# about s\n[s]\n\n[s.t]\nx = 1\n");
+	}
+
 	[Test]
 	public static void PreserveStyle_DottedKeysMixedWithHeadersKeepData()
 	{

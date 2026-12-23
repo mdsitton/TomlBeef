@@ -100,7 +100,9 @@ extension TomlWriterImpl
 			return;
 		}
 
-		if (fmt.mStyle == .Decimal)
+		// (A number where the source had `inf` or `nan`, or that adopted the format of one, is decimal: it
+		// needs its `.0` to stay a float)
+		if (fmt.mStyle == .Decimal || fmt.mStyle == .Special)
 		{
 			// IEEE 754: preserve negative zero sign
 			if (val == 0.0 && (1.0 / val) < 0.0)

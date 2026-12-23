@@ -131,6 +131,21 @@ public class TomlArray
 		set => mIsStatic = value;
 	}
 
+	/// Whether every element is a table: an array of tables can be given other values in code, and is then
+	/// not written as `[[header]]` blocks. (Out of line, so that the writer's walk over a table's entries
+	/// stays as small as without it; the elements are not copied.)
+	[NoInline]
+	internal bool HoldsOnlyTables()
+	{
+		TomlValue* items = mItems.Ptr;
+		for (int i < mItems.Count)
+		{
+			if (!(items[i] case .Table))
+				return false;
+		}
+		return true;
+	}
+
 	/// @brief Metadata context for style-preserving mode. Null in normal mode.
 	internal TomlContainerMetadataContext MetadataContext
 	{

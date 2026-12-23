@@ -68,7 +68,7 @@ static class TomlWriterImpl
 			if (val.IsArray)
 			{
 				TomlArray arr = val.AsArray;
-				if (!arr.IsStatic && arr.Count > 0)
+				if (!IsWrittenInline(arr))
 				{
 					int pathLength = path.Length;
 					AppendPathSegment(key, path, version);
@@ -107,8 +107,7 @@ static class TomlWriterImpl
 					keyPrefix.Length = prefixLength;
 				}
 			case .Array(let arr):
-				// An empty array of tables has no [[header]] form, so write it as `key = []`
-				if (arr.IsStatic || arr.Count == 0)
+				if (IsWrittenInline(arr))
 					WritePrefixedKeyValLine(keyPrefix, key, val, outStr, version);
 			default:
 				WritePrefixedKeyValLine(keyPrefix, key, val, outStr, version);
@@ -123,10 +122,21 @@ static class TomlWriterImpl
 		WriteKeyValLine(key, val, outStr, version);
 	}
 
+	/// Whether an array is written as `key = [...]` in phase 1 rather than as `[[key]]` blocks in phase 3:
+	/// a static array, an empty one, and an array of tables that was given a value that is not a table
+	/// (neither has a `[[header]]` form).
+	[Inline]
+	private static bool IsWrittenInline(TomlArray arr)
+	{
+		return arr.IsStatic || arr.Count == 0 || !arr.HoldsOnlyTables();
+	}
+
 	/// Whether a sub-table's [header] can be left out: it has no key/value lines of its own and a
 	/// header below it defines it implicitly (`[a.b.c]` or `[[a.b.c]]` defines `a` and `a.b`). Without
 	/// this, a 4000-segment dotted key writes 4000 cumulative headers, output quadratic in the input.
 	/// A table with no content and no sub-table headers keeps its header, or it would disappear.
+	/// (Inlined: asked for every table, a call costs 3% of a write of many small ones.)
+	[Inline]
 	private static bool IsHeaderImplied(TomlTable tbl)
 	{
 		bool hasSubHeader = false;
@@ -140,7 +150,7 @@ static class TomlWriterImpl
 					return false;
 				hasSubHeader = true;
 			case .Array(let arr):
-				if (arr.IsStatic || arr.Count == 0)
+				if (IsWrittenInline(arr))
 					return false;
 				hasSubHeader = true;
 			default:
@@ -157,19 +167,17 @@ static class TomlWriterImpl
 		AppendKey(key, path, version);
 	}
 
+	/// (Out of line: inlined, it makes WriteTable's frame larger for every table.)
+	[NoInline]
 	private static void EmitArrayOfTables(TomlArray arr, String path, String outStr, TomlVersion version)
 	{
 		for (int i = 0; i < arr.Count; i++)
 		{
-			TomlValue elem = arr.GetValueAt(i);
-			if (!elem.IsTable)
-				continue;
-
 			outStr.Append("\n[[");
 			outStr.Append(path);
 			outStr.Append("]]\n");
 
-			WriteTable(elem.AsTable, path, outStr, version);
+			WriteTable(arr.GetValueAt(i).AsTable, path, outStr, version);
 		}
 	}
 

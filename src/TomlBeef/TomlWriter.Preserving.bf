@@ -18,7 +18,7 @@ extension TomlWriterImpl
 			WriteBlankLine(outStr, metadata);
 		}
 		int headerEnd = outStr.Length;
-		WriteTablePreserving(doc.RootTable, "", outStr, version, metadata);
+		WriteTablePreserving(doc.RootTable, scope String(), outStr, version, metadata);
 		// No content: drop the separator written after the header comments
 		if (outStr.Length == headerEnd && EndsWithBlankLine(outStr))
 			TrimLastNewline(outStr);
@@ -35,57 +35,18 @@ extension TomlWriterImpl
 	// Preserving writer: reuses original tokens for clean string values
 	// ================================================================
 
-	private static void WriteTablePreserving(TomlTable tbl, StringView pathPrefix, String outStr, TomlVersion version, TomlDocumentMetadata metadata)
+	/// The same three phases as the normal writer's WriteTable, with comments, blank lines and formats.
+	/// @param path The table's header path. Shared by the whole walk: each level appends its key and
+	/// truncates it again.
+	/// @param writeLines False for a dotted-key table, whose lines its parent already wrote.
+	private static void WriteTablePreserving(TomlTable tbl, String path, String outStr, TomlVersion version, TomlDocumentMetadata metadata, bool writeLines = true)
 	{
-		WriteTablePreserving(tbl, pathPrefix, false, outStr, version, metadata);
-	}
+		// Phase 1: scalar keys, inline tables, static arrays, and dotted-key tables as dotted lines. All
+		// of them before any header, which would take the lines after it into its own table
+		if (writeLines)
+			WriteLinesPreserving(tbl, scope String(), outStr, version, metadata);
 
-	/// @param dottedContext When true, Phase 1 scalars get pathPrefix prepended (nested dotted context).
-	private static void WriteTablePreserving(TomlTable tbl, StringView pathPrefix, bool dottedContext, String outStr, TomlVersion version, TomlDocumentMetadata metadata)
-	{
-		// Phase 1: scalar keys, inline tables, static arrays
-		for (int i = 0; i < tbl.Count; i++)
-		{
-			StringView key = tbl.GetKeyAt(i);
-			TomlValue val = tbl.GetValueAt(i);
-
-			if (dottedContext)
-			{
-				// Emit with full dotted key prefix (for nested dotted contexts)
-				if (val.IsTable)
-				{
-					TomlTable sub = val.AsTable;
-					if (sub.Origin == .InlineTable)
-						WriteDottedKeyVal(key, val, pathPrefix, outStr, version, tbl, metadata);
-				}
-				else if (!val.IsTable || val.AsTable.Origin == .InlineTable)
-				{
-					WriteDottedKeyVal(key, val, pathPrefix, outStr, version, tbl, metadata);
-				}
-			}
-			else
-			{
-				if (val.IsTable)
-				{
-					TomlTable sub = val.AsTable;
-					if (sub.Origin == .InlineTable)
-						WriteKeyValLinePreserving(key, val, outStr, version, tbl, metadata);
-				}
-				else if (val.IsArray)
-				{
-					TomlArray arr = val.AsArray;
-					// An empty array of tables has no [[header]] form, so write it as `key = []`
-					if (arr.IsStatic || arr.Count == 0)
-						WriteKeyValLinePreserving(key, val, outStr, version, tbl, metadata);
-				}
-				else
-				{
-					WriteKeyValLinePreserving(key, val, outStr, version, tbl, metadata);
-				}
-			}
-		}
-
-		// Phase 2: non-inline, non-array-element sub-tables as [header] or dotted keys
+		// Phase 2: non-inline, non-array-element sub-tables as [header]
 		for (int i = 0; i < tbl.Count; i++)
 		{
 			StringView key = tbl.GetKeyAt(i);
@@ -96,61 +57,22 @@ extension TomlWriterImpl
 				TomlTable sub = val.AsTable;
 				if (sub.Origin != .ArrayElement && sub.Origin != .InlineTable)
 				{
-					// Check if entries prefer dotted-key emission
-					if (sub.HasDottedPreference(metadata))
+					int pathLength = path.Length;
+					defer { path.Length = pathLength; }
+					AppendPathSegment(key, path, version);
+					if (sub.Origin == .Implicit)
 					{
-						// Emit dotted keys from parent level, then recurse for non-dotted sub-tables
-						for (int j = 0; j < sub.Count; j++)
-						{
-							StringView sk = sub.GetKeyAt(j);
-							TomlValue sv = sub.GetValueAt(j);
-							if (!sv.IsTable || sv.AsTable.Origin == .InlineTable)
-							{
-								// Emit leading comments
-								if (sub.MetadataContext != null && sub.TryGetEntryNodeId(sk, let nid))
-									EmitLeadingBlock(nid, outStr, metadata);
-								// Write dotted key = value. Under a [header] keys are relative to it; only an
-								// enclosing dotted context contributes a prefix.
-								String dk = scope String();
-								if (dottedContext && !pathPrefix.IsEmpty)
-								{
-									dk.Append(pathPrefix);
-									dk.Append('.');
-								}
-								AppendKey(key, dk, version);
-								dk.Append('.');
-								AppendKey(sk, dk, version);
-								outStr.Append(dk);
-								outStr.Append(" = ");
-								WriteValuePreserving(sv, outStr, version, sub, sk, metadata);
-								WriteNewline(outStr, metadata);
-							}
-							else
-							{
-								// Non-inline sub-table: recurse with dotted path prefix
-								String dp = scope String();
-								if (dottedContext && !pathPrefix.IsEmpty)
-								{
-									dp.Append(pathPrefix);
-									dp.Append('.');
-								}
-								AppendKey(key, dp, version);
-								dp.Append('.');
-								AppendKey(sk, dp, version);
-								WriteTablePreserving(sv.AsTable, dp, true, outStr, version, metadata);
-							}
-						}
+						// Written as dotted lines in phase 1; only its [header] descendants remain
+						WriteTablePreserving(sub, path, outStr, version, metadata, false);
+					}
+					else if (sub.Origin == .ImplicitHeaderSuper && IsHeaderImplied(sub) && !HasComments(sub, metadata))
+					{
+						// The source had no header for it either: `[a.b]` defines `a` (a comment set on it in
+						// code needs one)
+						WriteTablePreserving(sub, path, outStr, version, metadata);
 					}
 					else
 					{
-						String fullPath = scope String();
-						if (!pathPrefix.IsEmpty)
-						{
-							fullPath.Append(pathPrefix);
-							fullPath.Append(".");
-						}
-						AppendKey(key, fullPath, version);
-
 						// Emit separator newline before header (only if not at start)
 						WriteBlankLine(outStr, metadata);
 
@@ -159,7 +81,7 @@ extension TomlWriterImpl
 							EmitLeadingComments(sub.MetadataContext.mNodeId, outStr, metadata);
 
 						outStr.Append('[');
-						outStr.Append(fullPath);
+						outStr.Append(path);
 						outStr.Append(']');
 
 						// Emit trailing comment on the header line
@@ -167,7 +89,7 @@ extension TomlWriterImpl
 							EmitTrailingComment(sub.MetadataContext.mNodeId, outStr, metadata);
 
 						WriteNewline(outStr, metadata);
-						WriteTablePreserving(sub, fullPath, outStr, version, metadata);
+						WriteTablePreserving(sub, path, outStr, version, metadata);
 					}
 				}
 			}
@@ -182,29 +104,69 @@ extension TomlWriterImpl
 			if (val.IsArray)
 			{
 				TomlArray arr = val.AsArray;
-				if (!arr.IsStatic && arr.Count > 0)
-					EmitArrayOfTablesPreserving(key, arr, pathPrefix, outStr, version, metadata);
+				if (!IsWrittenInline(arr))
+				{
+					int pathLength = path.Length;
+					AppendPathSegment(key, path, version);
+					EmitArrayOfTablesPreserving(arr, path, outStr, version, metadata);
+					path.Length = pathLength;
+				}
 			}
 		}
 	}
 
-	private static void EmitArrayOfTablesPreserving(StringView key, TomlArray arr, StringView pathPrefix, String outStr, TomlVersion version, TomlDocumentMetadata metadata)
+	/// Whether the table itself (its header) has comments.
+	private static bool HasComments(TomlTable tbl, TomlDocumentMetadata metadata)
+	{
+		if (tbl.MetadataContext == null || !tbl.MetadataContext.mNodeId.IsValid)
+			return false;
+		let comments = metadata.GetCommentSet(tbl.MetadataContext.mNodeId);
+		return comments != null && (comments.mLeading.Count > 0 || comments.HasTrailing);
+	}
+
+	/// Phase 1 lines of `tbl`, in its order (the normal writer's WriteLines, with comments, blank lines and
+	/// formats): scalars, inline tables and static arrays as `key = value`, tables created by dotted keys
+	/// as dotted lines.
+	/// @param keyPrefix The dotted key path from the enclosing header to `tbl` (empty for its own lines).
+	private static void WriteLinesPreserving(TomlTable tbl, String keyPrefix, String outStr, TomlVersion version, TomlDocumentMetadata metadata)
+	{
+		for (int i = 0; i < tbl.Count; i++)
+		{
+			StringView key = tbl.GetKeyAt(i);
+			TomlValue val = tbl.GetValueAt(i);
+			switch (val)
+			{
+			case .Table(let sub):
+				if (sub.Origin == .InlineTable)
+					WriteKeyValLinePreserving(keyPrefix, key, val, outStr, version, tbl, metadata);
+				else if (sub.Origin == .Implicit)
+				{
+					int prefixLength = keyPrefix.Length;
+					AppendPathSegment(key, keyPrefix, version);
+					// A dotted-key table emptied in code still exists: keep it as `a.b = {}`
+					if (sub.Count == 0)
+					{
+						outStr..Append(keyPrefix)..Append(" = {}");
+						WriteNewline(outStr, metadata);
+					}
+					else
+						WriteLinesPreserving(sub, keyPrefix, outStr, version, metadata);
+					keyPrefix.Length = prefixLength;
+				}
+			case .Array(let arr):
+				if (IsWrittenInline(arr))
+					WriteKeyValLinePreserving(keyPrefix, key, val, outStr, version, tbl, metadata);
+			default:
+				WriteKeyValLinePreserving(keyPrefix, key, val, outStr, version, tbl, metadata);
+			}
+		}
+	}
+
+	private static void EmitArrayOfTablesPreserving(TomlArray arr, String path, String outStr, TomlVersion version, TomlDocumentMetadata metadata)
 	{
 		for (int i = 0; i < arr.Count; i++)
 		{
-			TomlValue elem = arr.GetValueAt(i);
-			if (!elem.IsTable)
-				continue;
-
-			TomlTable sub = elem.AsTable;
-
-			String fullPath = scope String();
-			if (!pathPrefix.IsEmpty)
-			{
-				fullPath.Append(pathPrefix);
-				fullPath.Append(".");
-			}
-			AppendKey(key, fullPath, version);
+			TomlTable sub = arr.GetValueAt(i).AsTable;
 
 			// Emit separator newline before comments (only if not at start)
 			WriteBlankLine(outStr, metadata);
@@ -214,7 +176,7 @@ extension TomlWriterImpl
 				EmitLeadingComments(sub.MetadataContext.mNodeId, outStr, metadata);
 
 			outStr.Append("[[");
-			outStr.Append(fullPath);
+			outStr.Append(path);
 			outStr.Append("]]");
 
 			// Emit trailing comment on the header line
@@ -223,11 +185,13 @@ extension TomlWriterImpl
 
 			WriteNewline(outStr, metadata);
 
-			WriteTablePreserving(sub, fullPath, outStr, version, metadata);
+			WriteTablePreserving(sub, path, outStr, version, metadata);
 		}
 	}
 
-	private static void WriteKeyValLinePreserving(StringView key, TomlValue val, String outStr, TomlVersion version, TomlTable parentTable, TomlDocumentMetadata metadata)
+	/// @param keyPrefix The dotted key path from the enclosing header to `parentTable` (empty for its own
+	/// lines).
+	private static void WriteKeyValLinePreserving(StringView keyPrefix, StringView key, TomlValue val, String outStr, TomlVersion version, TomlTable parentTable, TomlDocumentMetadata metadata)
 	{
 		// Look up node ID for this entry
 		TomlNodeId nodeId = .Invalid;
@@ -238,6 +202,8 @@ extension TomlWriterImpl
 		if (nodeId.IsValid)
 			EmitLeadingBlock(nodeId, outStr, metadata);
 
+		if (!keyPrefix.IsEmpty)
+			outStr..Append(keyPrefix)..Append('.');
 		WriteKeyPreserving(key, parentTable, metadata, outStr, version);
 		outStr.Append(" = ");
 		WriteValuePreserving(val, outStr, version, parentTable, key, metadata);
@@ -284,32 +250,6 @@ extension TomlWriterImpl
 			outStr.Append("\r\n");
 		else
 			outStr.Append('\n');
-	}
-
-	/// Write key = value with a dotted path prefix (for nested dotted contexts).
-	private static void WriteDottedKeyVal(StringView key, TomlValue val, StringView pathPrefix, String outStr, TomlVersion version, TomlTable parentTable, TomlDocumentMetadata metadata)
-	{
-		// Look up node ID for leading comments
-		TomlNodeId nodeId = .Invalid;
-		if (parentTable.MetadataContext != null)
-			parentTable.TryGetEntryNodeId(key, out nodeId);
-		if (nodeId.IsValid)
-			EmitLeadingComments(nodeId, outStr, metadata);
-
-		// Write dotted.key = value
-		if (!pathPrefix.IsEmpty)
-		{
-			outStr.Append(pathPrefix);
-			outStr.Append('.');
-		}
-		AppendKey(key, outStr, version);
-		outStr.Append(" = ");
-		WriteValuePreserving(val, outStr, version, parentTable, key, metadata);
-
-		// Trailing comment on same line
-		if (nodeId.IsValid)
-			EmitTrailingComment(nodeId, outStr, metadata);
-		WriteNewline(outStr, metadata);
 	}
 
 	/// Write a value using document-level style defaults when available.
