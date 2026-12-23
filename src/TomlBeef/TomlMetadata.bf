@@ -560,6 +560,9 @@ internal class TomlDocumentMetadata
 	/// With Positions only node IDs and source ranges are recorded.
 	internal bool CapturesStyle => mMode == .PreserveStyle;
 
+	/// Whether the file has header or footer comments.
+	internal bool HasDocumentComments => (mRootComments != null && mRootComments.mLeading.Count > 0) || (mFooterComments != null && mFooterComments.mLeading.Count > 0);
+
 	/// @brief Raise the mode after reading with a more capable one. A sidecar never downgrades: nodes that
 	/// already carry style keep it, and nodes read under a lesser mode simply have none.
 	/// @param mode The mode of the read that is about to use (or has merged into) this sidecar.

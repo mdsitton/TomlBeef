@@ -532,6 +532,63 @@ static class TomlRegressionTests
 		Test.Assert(doc.RootTable.GetFloat("a", 0) == 1.5555555555555556 && doc.RootTable.GetFloat("b", 0) == 10.555555555555555);
 	}
 
+	// B15: a streamed merge into an empty document that failed past the first buffer kept what it had read,
+	// and a document with only comments lost them to any failed merge
+
+	[Test]
+	public static void B15_FailedMergeIntoAnEmptyDocumentChangesNothing()
+	{
+		let input = scope String();
+		for (int i < 40)
+			input.AppendF("key{} = {}\n", i, i);
+		TomlReadConfig config = .() { Mode = .Merge, StreamBufferBytes = 16 };
+		for (int failAt = 1; failAt < input.Length; failAt += 7)
+		{
+			let doc = scope TomlDocument();
+			Test.Assert(doc.Read(scope FailingAfterBytesStream(failAt, input), config) case .Err(let error) && error.mKind == .IoError);
+			Test.Assert(doc.RootTable.Count == 0, scope $"kept {doc.RootTable.Count} keys, failing at {failAt}");
+		}
+		let invalid = scope String(input)..Append("bad = \"")..Append((char8)0xFF)..Append("\"\n");
+		let doc = scope TomlDocument();
+		Test.Assert(doc.Read(scope MemoryStream(scope List<uint8>(Span<uint8>((uint8*)invalid.Ptr, invalid.Length)), false), config) case .Err);
+		Test.Assert(doc.RootTable.Count == 0);
+
+		let comments = scope TomlDocument();
+		Test.Assert(comments.Read("# only a comment\n", .() { MetadataMode = .PreserveStyle }) case .Ok);
+		Test.Assert(comments.Read("a = \n", .() { Mode = .Merge, MetadataMode = .PreserveStyle }) case .Err);
+		Test.Assert(comments.Read(scope FailingAfterBytesStream(100, input), config) case .Err);
+		Test.Assert(comments.Write(.. scope String()).Contains("# only a comment"));
+	}
+
+	// B17: a parsed document kept the caller's view of the source name for its next read
+
+	[Test]
+	public static void B17_ParseDoesNotKeepTheSourceName()
+	{
+		let name = new String("some/long/path/to/a/config.toml");
+		TomlDocument doc;
+		switch (TomlDocument.Parse("a = 1\n", .() { SourceName = name }))
+		{
+		case .Ok(out doc):
+		case .Err: Test.FatalError("not parsed"); return;
+		}
+		defer delete doc;
+		delete name;
+		Test.Assert(doc.ReadConfig.SourceName.IsEmpty);
+		Test.Assert(doc.Read("a = \n") case .Err(let error) && error.mSource.IsEmpty);
+	}
+
+	// B20: a reserved escape's message held one byte of a character of several
+
+	[Test]
+	public static void B20_ReservedEscapeNamesTheWholeCharacter()
+	{
+		let doc = scope TomlDocument();
+		Test.Assert(doc.Read("a = \"\\\u{E9}\"") case .Err(let error) && error.mKind == .ReservedEscape);
+		Test.Assert(error.mMessage == "Reserved escape '\\\u{E9}'", scope String(error.mMessage));
+		Test.Assert(doc.Read("a = \"\\q\"") case .Err(let ascii) && ascii.mMessage == "Reserved escape '\\q'");
+	}
+
 	// FormatCore B2: floats off the fast path (underscores, more digits than an exact mantissa) were
 	// parsed by corlib's Double.Parse, which follows the current culture's decimal separator
 

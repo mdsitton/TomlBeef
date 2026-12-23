@@ -69,7 +69,7 @@ public struct TomlReadConfig
 
 	/// @brief Streamed reads only (Read(Stream), and ReadFile with StreamBufferBytes set): the longest
 	/// span of input the reader may hold in memory at once. That is a bare value (number, date, bool),
-	/// or with PreserveStyle metadata a scalar value's source text (arrays and inline tables record
+	/// or with PreserveStyle metadata a key or a scalar value's source text (arrays and inline tables record
 	/// their layout as they are read, so they are never held whole). Spans longer than the buffer are
 	/// otherwise kept in a growing copy, bounded only by MaxInputBytes and MaxStringBytes. 0 = unlimited.
 	/// In-memory input needs no such copy and ignores it.
@@ -170,6 +170,8 @@ public class TomlDocument
 	{
 		let doc = new TomlDocument();
 		doc.ReadConfig = config;
+		// (The caller's text, which may not outlive this call, and the name of this input, not the next's)
+		doc.ReadConfig.SourceName = default;
 		if (doc.Read(input, config) case .Err(let err))
 		{
 			delete doc;
@@ -194,6 +196,8 @@ public class TomlDocument
 	{
 		let doc = new TomlDocument();
 		doc.ReadConfig = config;
+		// (As in Parse)
+		doc.ReadConfig.SourceName = default;
 		if (doc.ReadFile(path, config) case .Err(let err))
 		{
 			delete doc;
@@ -319,7 +323,12 @@ public class TomlDocument
 
 		let result = ReadWithCursor(cursor, config);
 		if (TryGetStreamError(state, var streamError))
-			return ReadFailure(streamError, config);
+		{
+			// (What was parsed before it is in the document, which had nothing when the read began: asking
+			// ShouldParseDirectly again would take it for content to keep)
+			Clear();
+			return .Err(streamError);
+		}
 		return result;
 	}
 
@@ -385,9 +394,11 @@ public class TomlDocument
 		return .Ok;
 	}
 
+	/// Whether a read goes straight into the document: it replaces the content, or there is none to keep on
+	/// failure (comments alone, with PreserveStyle, are content). Asked before reading.
 	private bool ShouldParseDirectly(TomlReadConfig config)
 	{
-		return mRootTable.Count == 0 || config.Mode == .Replace;
+		return config.Mode == .Replace || (mRootTable.Count == 0 && (mMetadata == null || !mMetadata.HasDocumentComments));
 	}
 
 	private Result<void, TomlParseError> ReadFailure(TomlParseError error, TomlReadConfig config)
@@ -1112,8 +1123,23 @@ public class TomlDocument
 		return T.TomlKey;
 	}
 
+	/// Whether `target` is `table` or a table somewhere under it.
+	private static bool IsOrHolds(TomlTable table, TomlTable target)
+	{
+		if (table == target)
+			return true;
+		for (int i < table.Count)
+		{
+			if (table.GetValueAt(i) case .Table(let sub) && IsOrHolds(sub, target))
+				return true;
+		}
+		return false;
+	}
+
 	/// Before T is written to its table: when TomlKey is absent but an alias path holds a table, rename it
-	/// to TomlKey in place (same parent), or move it under the new parent, so no stale copy remains.
+	/// to TomlKey in place (same parent), or move it under the new parent, so no stale copy remains. A
+	/// table that is to hold the new one (`server`, for a TomlKey `server.http`) stays: it may have more
+	/// than T's keys.
 	private void MoveHome<T>() where T : ITomlSerializable
 	{
 		if (TryGetTable(T.TomlKey, ?))
@@ -1129,7 +1155,7 @@ public class TomlDocument
 				return;
 			if (toParent == fromParent)
 				fromParent.RenameKey(fromKey, toKey);
-			else
+			else if (!IsOrHolds(moving, toParent))
 			{
 				fromParent.Remove(fromKey);
 				toParent.Insert(toKey, .Table(moving));

@@ -298,7 +298,14 @@ extension TomlParserImpl<TCursor> where TCursor : ITomlCursor
 		case 'u': return ParseHexEscape(result, 4);
 		case 'U': return ParseHexEscape(result, 8);
 		default:
-			return .Err(Error(.ReservedEscape, scope $"Reserved escape '\\{esc}'"));
+			let escaped = scope String()..Append(esc);
+			// The rest of a character of several bytes (the input is valid UTF-8)
+			while ((uint8)esc >= 0xC0 && !mCursor.IsEOF && ((uint8)mCursor.PeekByte() & 0xC0) == 0x80)
+			{
+				escaped.Append(mCursor.PeekByte());
+				mCursor.AdvanceByte();
+			}
+			return .Err(Error(.ReservedEscape, scope $"Reserved escape '\\{escaped}'"));
 		}
 	}
 
