@@ -70,6 +70,20 @@ static class TomlValidationTests
 	}
 
 	[Test]
+	public static void Positions_MergeOfInputWithoutMetadata()
+	{
+		// (Positions metadata has no styles to drop: this read through a null one)
+		let doc = scope TomlDocument();
+		Test.Assert(doc.Read("a = 1\n[t]\nx = 1\n", .() { MetadataMode = .Positions }) case .Ok);
+		Test.Assert(doc.Read("b = 2\n[t]\ny = 2\n[u]\nz = [1, 2]\n", .() { Mode = .Merge }) case .Ok);
+		let other = scope TomlDocument();
+		Test.Assert(other.Read("c = 3\n") case .Ok);
+		doc.RootTable.MergeFrom(other.RootTable);
+		Test.Assert(doc.Write(.. scope String()) == "a = 1\nb = 2\nc = 3\n\n[t]\nx = 1\ny = 2\n\n[u]\nz = [1, 2]\n");
+		Test.Assert(doc.TryGetSourceRange("a", ?) && !doc.TryGetSourceRange("c", ?));
+	}
+
+	[Test]
 	public static void MergeConflicts_PointAtTheIncomingKey()
 	{
 		let doc = ReadNamed(scope .(), "a = 1\n", "base.toml");

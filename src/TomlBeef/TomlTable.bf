@@ -383,32 +383,6 @@ public class TomlTable
 		return arr;
 	}
 
-	/// @brief Check if this table should be written as dotted keys rather than a [header] (PreserveStyle writer).
-	internal bool HasDottedPreference(TomlDocumentMetadata metadata)
-	{
-		// A table created by a dotted key (`a.b.c = 1` creates `a` and `b`) had no header in the source.
-		// Checked first: intermediate tables created during the parse may have no metadata context.
-		if (mOrigin == .Implicit)
-			return true;
-		if (mMetadataContext == null || metadata == null)
-			return false;
-		for (int i = 0; i < mEntries.Count; i++)
-		{
-			let nodeId = GetEntryNodeIdAt(i);
-			if (nodeId.IsValid)
-			{
-				let style = metadata.GetNodeStyle(nodeId);
-				if (style != null && style.mKeyFormatRef.IsValid)
-				{
-					let fmt = metadata.mKeyFormats[style.mKeyFormatRef.mIndex];
-					if (fmt.mPreferDottedPath)
-						return true;
-				}
-			}
-		}
-		return false;
-	}
-
 	/// @brief Remove a key and its value from this table.
 	/// @param key The key to remove.
 	/// @return True if the key was found and removed.
@@ -672,7 +646,8 @@ public class TomlTable
 				{
 					// Merged values keep their source's formatting, so drop any nearby style Insert
 					// adopted; with srcMeta the source's own format is copied below
-					if (srcMeta == null && TryGetEntryNodeId(key, let newId))
+					// (Positions metadata has no styles)
+					if (srcMeta == null && dstMeta.CapturesStyle && TryGetEntryNodeId(key, let newId))
 						dstMeta.GetNodeStyle(newId).mValueFormatRef = .Invalid;
 					// A new slot takes the source's key format and comments along with its value style
 					CopySourceEntryStyle(source, key, srcMeta, dstMeta, true);
