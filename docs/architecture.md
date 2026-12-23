@@ -170,7 +170,8 @@ material (see `AGENTS.md`).
   `double`, `bool` and the four date/time structs. It is the single input type for every scalar
   setter (`Set`, `Add`, `arr[i] =`, `entry.Value =`), so there are no per-type setters. Callers
   never build a `TomlValue` or a container themselves. The value is materialized into the
-  document's store on assignment.
+  document's store on assignment. A date/time that holds none (`default`, month 0) is a programming
+  error there, as in the constructors.
 - Programmatic `TomlTable.AddTable` creates an `ExplicitHeader`-origin table, which is written as
   `[header]`. `TomlTableEntry.SetTable` creates an `InlineTable`-origin table.
   `TomlArray.AddTable`/`SetTable` create `ArrayElement` tables.
@@ -828,7 +829,9 @@ text through `Compiler.EmitTypeBody`.
   would also leave the document holding a pointer to an arena that can go out of scope first.
 - *Reading fills an existing object:* absent keys keep their values unless `[TomlRequired]`; null
   String, object and List fields get new instances the type then owns; reading a list deletes its
-  old String or object items first. A `[TomlObject]` base class is read and written first through
+  old String or object items first. A struct that owns something (a String, a List, another such
+  struct) gets a generated `TomlRelease()`, called for the items a read replaces: a struct has no
+  destructor. A `[TomlObject]` base class is read and written first through
   `base.TomlRead`/`TomlWrite`.
 
 ## 9. Testing strategy
