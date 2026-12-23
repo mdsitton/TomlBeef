@@ -440,6 +440,18 @@ class SerDates
 	public List<SerLogLevel> Levels;
 }
 
+[AllowDuplicates]
+enum SerPort { Web = 80, Http = 80, Tls = 443, Round_table = 1 }
+
+/// Two cases of one value, and names that hold `_table`, the generated code's own name for the table
+[TomlObject]
+class SerPorts
+{
+	public SerPort Port;
+	public List<SerPort> Ports ~ delete _;
+	public Dictionary<String, SerPort> price_table ~ DeleteDictionaryAndKeys!(_);
+}
+
 [TomlObject]
 class SerRatio
 {
@@ -962,6 +974,18 @@ static class TomlSerializerTests
 		let people = scope SerPeople();
 		Test.Assert(TomlSerializer.Read("People = [{Name = \"a name long enough to be on the heap by itself\", Age = 1}, {Name = \"another name as long as that, or longer\", Age = \"x\"}]", people) case .Err(let error) && error.mKind == .WrongType);
 		Test.Assert(people.People.Count == 2 && people.People[0].Age == 1 && people.People[1].Name.StartsWith("another"));
+	}
+
+	/// Two cases of one value: both names are read, the first is written.
+	[Test]
+	public static void Enums_WithRepeatedValues()
+	{
+		let ports = scope SerPorts();
+		Test.Assert(TomlSerializer.Read("Port = \"Http\"\nPorts = [\"Http\", \"Tls\"]\n[price_table]\na = \"Http\"\nb = \"Round_table\"\n", ports) case .Ok);
+		Test.Assert(ports.Port == .Web && ports.Ports[0] == .Http && ports.price_table["b"] == .Round_table);
+		let output = scope String();
+		Test.Assert(TomlSerializer.Write(ports, output) case .Ok);
+		Test.Assert(output.Contains("Port = \"Web\"\nPorts = [\"Web\", \"Tls\"]\n") && output.Contains("a = \"Web\"\n") && output.Contains("b = \"Round_table\"\n"), output);
 	}
 
 	/// Reading again replaces what structs hold too: nothing of the first read is left behind (test-leaks.sh

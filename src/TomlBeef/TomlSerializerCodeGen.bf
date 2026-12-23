@@ -184,10 +184,10 @@ public static class TomlSerializerCodeGen
 				AppendLiteral(aliases..Append(", "), alias.mName);
 
 			let target = scope $"this.{field.Name}";
-			EmitRead(read, target, key, aliases, required, fieldType, kind, converter);
+			EmitRead(read, "_table", target, key, aliases, required, fieldType, kind, converter);
 			if (!aliases.IsEmpty)
 				write.AppendF("\tTomlBeef.TomlBind.RenameAlias(_table, {}{});\n", key, aliases);
-			EmitWrite(write, target, key, fieldType, kind, converter);
+			EmitWrite(write, "_table", target, key, fieldType, kind, converter);
 		}
 
 		read.Append("\treturn .Ok;\n");
@@ -360,9 +360,10 @@ public static class TomlSerializerCodeGen
 	}
 
 	/// Appends the reading of one value into `name`, an assignable expression (`this.Port`, or a
-	/// dictionary slot `this.Colors[_dkey]`), from key `literalKey` (a literal or an expression) of `_table`.
+	/// dictionary slot `this.Colors[_dkey]`), from key `literalKey` (a literal or an expression) of `table`
+	/// (the generated code's name of the TomlTable).
 	[Comptime]
-	static void EmitRead(String code, StringView name, StringView literalKey, StringView aliases, bool required, Type type, Kind kind, Type converter)
+	static void EmitRead(String code, StringView table, StringView name, StringView literalKey, StringView aliases, bool required, Type type, Kind kind, Type converter)
 	{
 		StringView req = required ? "true" : "false";
 		code.Append("\t{\n");
@@ -370,7 +371,7 @@ public static class TomlSerializerCodeGen
 		StringView key = literalKey;
 		if (!aliases.IsEmpty)
 		{
-			code.AppendF("\t\tlet _k = TomlBeef.TomlBind.FindKey(_table, {}{});\n", literalKey, aliases);
+			code.AppendF("\t\tlet _k = TomlBeef.TomlBind.FindKey({}, {}{});\n", table, literalKey, aliases);
 			key = "_k";
 		}
 		switch (kind)
@@ -379,31 +380,31 @@ public static class TomlSerializerCodeGen
 			let min = scope String();
 			let max = scope String();
 			IntegerRange(type, min, max);
-			code.AppendF("\t\tint64 _v;\n\t\tif (Try!(TomlBeef.TomlBind.ReadInteger(_table, {}, {}, {}, {}, out _v)))\n\t\t\t{} = (.)_v;\n", key, req, min, max, name);
+			code.AppendF("\t\tint64 _v;\n\t\tif (Try!(TomlBeef.TomlBind.ReadInteger({}, {}, {}, {}, {}, out _v)))\n\t\t\t{} = (.)_v;\n", table, key, req, min, max, name);
 		case .Float:
-			code.AppendF("\t\t{} _v;\n\t\tif (Try!(TomlBeef.TomlBind.ReadFloat(_table, {}, {}, out _v)))\n\t\t\t{} = _v;\n", type == typeof(float) ? "float" : "double", key, req, name);
+			code.AppendF("\t\t{} _v;\n\t\tif (Try!(TomlBeef.TomlBind.ReadFloat({}, {}, {}, out _v)))\n\t\t\t{} = _v;\n", type == typeof(float) ? "float" : "double", table, key, req, name);
 		case .Bool:
-			code.AppendF("\t\tbool _v;\n\t\tif (Try!(TomlBeef.TomlBind.ReadBool(_table, {}, {}, out _v)))\n\t\t\t{} = _v;\n", key, req, name);
+			code.AppendF("\t\tbool _v;\n\t\tif (Try!(TomlBeef.TomlBind.ReadBool({}, {}, {}, out _v)))\n\t\t\t{} = _v;\n", table, key, req, name);
 		case .String:
-			code.AppendF("\t\tStringView _v;\n\t\tif (Try!(TomlBeef.TomlBind.ReadString(_table, {}, {}, out _v)))\n\t\t{{\n", key, req);
+			code.AppendF("\t\tStringView _v;\n\t\tif (Try!(TomlBeef.TomlBind.ReadString({}, {}, {}, out _v)))\n\t\t{{\n", table, key, req);
 			code.AppendF("\t\t\tif ({0} == null)\n\t\t\t\t{0} = {1};\n\t\t\telse\n\t\t\t\t{0}.Set(_v);\n\t\t}}\n", name, NewExpr("String", "_v", .. scope .()));
 		case .Enum:
 			let cases = scope String();
 			CaseList(type, cases);
-			code.AppendF("\t\tStringView _v;\n\t\tif (Try!(TomlBeef.TomlBind.ReadString(_table, {}, {}, out _v)))\n", key, req);
-			let error = scope $"TomlBeef.TomlBind.UnknownCase(_table, {key}, _v, \"{cases}\")";
+			code.AppendF("\t\tStringView _v;\n\t\tif (Try!(TomlBeef.TomlBind.ReadString({}, {}, {}, out _v)))\n", table, key, req);
+			let error = scope $"TomlBeef.TomlBind.UnknownCase({table}, {key}, _v, \"{cases}\")";
 			EmitCaseMatch(code, type, "\t\t", "_v", scope $"{name} = ", "", error);
 		case .OffsetDateTime, .LocalDateTime, .LocalDate, .LocalTime:
-			code.AppendF("\t\tTry!(TomlBeef.TomlBind.ReadDateTime(_table, {}, {}, ref {}));\n", key, req, name);
+			code.AppendF("\t\tTry!(TomlBeef.TomlBind.ReadDateTime({}, {}, {}, ref {}));\n", table, key, req, name);
 		case .Object:
-			code.AppendF("\t\tTomlBeef.TomlTable _t;\n\t\tif (Try!(TomlBeef.TomlBind.ReadTable(_table, {}, {}, out _t)))\n\t\t{{\n", key, req);
+			code.AppendF("\t\tTomlBeef.TomlTable _t;\n\t\tif (Try!(TomlBeef.TomlBind.ReadTable({}, {}, {}, out _t)))\n\t\t{{\n", table, key, req);
 			if (!type.IsValueType)
 				code.AppendF("\t\t\tif ({0} == null)\n\t\t\t\t{0} = {1};\n", name, NewExpr(type.GetFullName(.. scope .()), "", .. scope .()));
 			code.AppendF("\t\t\tTry!({}.TomlRead(_t, _alloc));\n\t\t}}\n", name);
 		case .List:
 			let element = ListElement(type);
 			let elementKind = Classify(element, let elementConverter);
-			code.AppendF("\t\tTomlBeef.TomlArray _a;\n\t\tif (Try!(TomlBeef.TomlBind.ReadArray(_table, {}, {}, out _a)))\n\t\t{{\n", key, req);
+			code.AppendF("\t\tTomlBeef.TomlArray _a;\n\t\tif (Try!(TomlBeef.TomlBind.ReadArray({}, {}, {}, out _a)))\n\t\t{{\n", table, key, req);
 			code.AppendF("\t\t\tif ({0} == null)\n\t\t\t\t{0} = {1};\n", name, NewExpr(type.GetFullName(.. scope .()), "", .. scope .()));
 			// Without an allocator the list owns its object items (Strings, objects, converted classes):
 			// delete them before replacing. With one, the allocator owns what reads create.
@@ -419,7 +420,7 @@ public static class TomlSerializerCodeGen
 		case .Dictionary:
 			let valueType = DictionaryValue(type);
 			let valueKind = Classify(valueType, let valueConverter);
-			code.AppendF("\t\tTomlBeef.TomlTable _d;\n\t\tif (Try!(TomlBeef.TomlBind.ReadTable(_table, {}, {}, out _d)))\n\t\t{{\n", key, req);
+			code.AppendF("\t\tTomlBeef.TomlTable _d;\n\t\tif (Try!(TomlBeef.TomlBind.ReadTable({}, {}, {}, out _d)))\n\t\t{{\n", table, key, req);
 			code.AppendF("\t\t\tif ({0} == null)\n\t\t\t\t{0} = {1};\n\t\t\telse\n\t\t\t{{\n", name, NewExpr(type.GetFullName(.. scope .()), "", .. scope .()));
 			// The dictionary owns its keys and its object values; with an allocator, the allocator does
 			code.AppendF("\t\t\t\tif (_alloc == null)\n\t\t\t\t{{\n\t\t\t\t\tfor (let _old in {})\n\t\t\t\t\t{{\n\t\t\t\t\t\tdelete _old.key;\n", name);
@@ -430,15 +431,11 @@ public static class TomlSerializerCodeGen
 			StringView initial = (valueKind == .Object && valueType.IsValueType) ? ".()" : "default";
 			code.AppendF("\t\t\tfor (int _j < _d.Count)\n\t\t\t{{\n\t\t\t\tlet _dk = _d.GetKeyAt(_j);\n\t\t\t\tlet _dkey = {0};\n\t\t\t\t{1}.Add(_dkey, {2});\n",
 				NewExpr("String", "_dk", .. scope .()), name, initial);
-			let valueCode = scope String();
-			EmitRead(valueCode, scope $"{name}[_dkey]", "_dk", "", true, valueType, valueKind, valueConverter);
-			// Read from the dictionary's table: the value code names the table `_table`
-			valueCode.Replace("_table", "_d");
-			code.Append(valueCode);
+			EmitRead(code, "_d", scope $"{name}[_dkey]", "_dk", "", true, valueType, valueKind, valueConverter);
 			code.Append("\t\t\t}\n\t\t}\n");
 		case .Converter:
-			code.AppendF("\t\tTomlBeef.TomlValue _v;\n\t\tif (Try!(TomlBeef.TomlBind.ReadValue(_table, {0}, {1}, out _v)))\n\t\t\tTry!({2}.Read(_v, .(_table, {0}, _alloc), ref {3}));\n",
-				key, req, converter.GetFullName(.. scope .()), name);
+			code.AppendF("\t\tTomlBeef.TomlValue _v;\n\t\tif (Try!(TomlBeef.TomlBind.ReadValue({4}, {0}, {1}, out _v)))\n\t\t\tTry!({2}.Read(_v, .({4}, {0}, _alloc), ref {3}));\n",
+				key, req, converter.GetFullName(.. scope .()), name, table);
 		default:
 		}
 		code.Append("\t}\n");
@@ -547,30 +544,31 @@ public static class TomlSerializerCodeGen
 		}
 	}
 
+	/// Writes the value `name` as `key` of `table` (the generated code's name of the TomlTable).
 	[Comptime]
-	static void EmitWrite(String code, StringView name, StringView key, Type type, Kind kind, Type converter)
+	static void EmitWrite(String code, StringView table, StringView name, StringView key, Type type, Kind kind, Type converter)
 	{
 		switch (kind)
 		{
 		case .Integer:
 			if (type.Size == 8 && !type.IsSigned)
 				code.AppendF("\tTry!(TomlBeef.TomlBind.CheckWritable({}, (uint64){}));\n", key, name);
-			code.AppendF("\t_table.Set({}, (int64){});\n", key, name);
+			code.AppendF("\t{}.Set({}, (int64){});\n", table, key, name);
 		case .Float:
-			code.AppendF("\tTomlBeef.TomlBind.WriteFloat(_table, {}, {});\n", key, name);
+			code.AppendF("\tTomlBeef.TomlBind.WriteFloat({}, {}, {});\n", table, key, name);
 		case .Bool:
-			code.AppendF("\t_table.Set({}, {});\n", key, name);
+			code.AppendF("\t{}.Set({}, {});\n", table, key, name);
 		case .OffsetDateTime, .LocalDateTime, .LocalDate, .LocalTime:
-			code.AppendF("\tTry!(TomlBeef.TomlBind.CheckWritable({0}, {1}));\n\t_table.Set({0}, {1});\n", key, name);
+			code.AppendF("\tTry!(TomlBeef.TomlBind.CheckWritable({0}, {1}));\n\t{2}.Set({0}, {1});\n", key, name, table);
 		case .String:
-			code.AppendF("\tif ({0} != null)\n\t\t_table.Set({1}, (StringView){0});\n\telse\n\t\t_table.Remove({1});\n", name, key);
+			code.AppendF("\tif ({0} != null)\n\t\t{2}.Set({1}, (StringView){0});\n\telse\n\t\t{2}.Remove({1});\n", name, key, table);
 		case .Enum:
 			code.AppendF("\tswitch ({})\n\t{{\n", name);
 			for (let field in type.GetFields())
 			{
-				if (!field.IsEnumCase)
+				if (!field.IsEnumCase || EnumEmit.RepeatsAValue(type, field))
 					continue;
-				code.AppendF("\tcase .{}: _table.Set({}, ", field.Name, key);
+				code.AppendF("\tcase .{}: {}.Set({}, ", field.Name, table, key);
 				AppendLiteral(code, field.Name);
 				code.Append(");\n");
 			}
@@ -578,34 +576,30 @@ public static class TomlSerializerCodeGen
 		case .Object:
 			// Into the existing table when there is one, so its other keys and comments stay
 			if (type.IsValueType)
-				code.AppendF("\tTry!({}.TomlWrite(TomlBeef.TomlBind.WriteTable(_table, {})));\n", name, key);
+				code.AppendF("\tTry!({}.TomlWrite(TomlBeef.TomlBind.WriteTable({}, {})));\n", name, table, key);
 			else
-				code.AppendF("\tif ({0} != null)\n\t\tTry!({0}.TomlWrite(TomlBeef.TomlBind.WriteTable(_table, {1})));\n\telse\n\t\t_table.Remove({1});\n", name, key);
+				code.AppendF("\tif ({0} != null)\n\t\tTry!({0}.TomlWrite(TomlBeef.TomlBind.WriteTable({2}, {1})));\n\telse\n\t\t{2}.Remove({1});\n", name, key, table);
 		case .List:
 			let element = ListElement(type);
 			let elementKind = Classify(element, let elementConverter);
 			// Items are written by position into the existing array, then any extra items removed. A new
 			// list of objects is an array of tables, written as [[key]] sections.
 			StringView ofTables = (elementKind == .Object) ? "true" : "false";
-			code.AppendF("\tif ({0} != null)\n\t{{\n\t\tlet _a = TomlBeef.TomlBind.WriteArray(_table, {1}, {2});\n\t\tint _i = 0;\n\t\tfor (let _e in {0})\n\t\t{{\n",
-				name, key, ofTables);
+			code.AppendF("\tif ({0} != null)\n\t{{\n\t\tlet _a = TomlBeef.TomlBind.WriteArray({3}, {1}, {2});\n\t\tint _i = 0;\n\t\tfor (let _e in {0})\n\t\t{{\n",
+				name, key, ofTables, table);
 			EmitWriteElement(code, key, element, elementKind, elementConverter);
-			code.AppendF("\t\t\t_i++;\n\t\t}}\n\t\tTomlBeef.TomlBind.TrimArray(_a, _i);\n\t}}\n\telse\n\t\t_table.Remove({});\n", key);
+			code.AppendF("\t\t\t_i++;\n\t\t}}\n\t\tTomlBeef.TomlBind.TrimArray(_a, _i);\n\t}}\n\telse\n\t\t{}.Remove({});\n", table, key);
 		case .Dictionary:
 			// The dictionary is the whole table: written into the existing one in place (entries that stay
 			// keep their position and comments), and keys it no longer has are removed
 			let valueType = DictionaryValue(type);
 			let valueKind = Classify(valueType, let valueConverter);
-			code.AppendF("\tif ({0} != null)\n\t{{\n\t\tlet _d = TomlBeef.TomlBind.WriteTable(_table, {1});\n\t\tTomlBeef.TomlBind.RemoveMissing(_d, {0});\n\t\tfor (let _kv in {0})\n\t\t{{\n",
-				name, key);
-			let valueCode = scope String();
-			EmitWrite(valueCode, "_kv.value", "_kv.key", valueType, valueKind, valueConverter);
-			// Write into the dictionary's table: the value code names the table `_table`
-			valueCode.Replace("_table", "_d");
-			code.Append(valueCode);
-			code.AppendF("\t\t}}\n\t}}\n\telse\n\t\t_table.Remove({});\n", key);
+			code.AppendF("\tif ({0} != null)\n\t{{\n\t\tlet _d = TomlBeef.TomlBind.WriteTable({2}, {1});\n\t\tTomlBeef.TomlBind.RemoveMissing(_d, {0});\n\t\tfor (let _kv in {0})\n\t\t{{\n",
+				name, key, table);
+			EmitWrite(code, "_d", "_kv.value", "_kv.key", valueType, valueKind, valueConverter);
+			code.AppendF("\t\t}}\n\t}}\n\telse\n\t\t{}.Remove({});\n", table, key);
 		case .Converter:
-			code.AppendF("\tTry!({}.Write({}, .(_table, {})));\n", converter.GetFullName(.. scope .()), name, key);
+			code.AppendF("\tTry!({}.Write({}, .({}, {})));\n", converter.GetFullName(.. scope .()), name, table, key);
 		default:
 		}
 	}
@@ -634,7 +628,7 @@ public static class TomlSerializerCodeGen
 			code.AppendF("{}switch (_e)\n{}{{\n", indent, indent);
 			for (let field in type.GetFields())
 			{
-				if (!field.IsEnumCase)
+				if (!field.IsEnumCase || EnumEmit.RepeatsAValue(type, field))
 					continue;
 				code.AppendF("{}case .{}: TomlBeef.TomlBind.WriteItem(_a, _i, ", indent, field.Name);
 				AppendLiteral(code, field.Name);
