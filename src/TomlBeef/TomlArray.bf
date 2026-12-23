@@ -89,23 +89,33 @@ public struct TomlInputValue
 		return TomlInputValue() { mKind = .Bool, mBoolValue = value };
 	}
 
+	// Dates and times are checked where they are made, but a value never set (`default`, month 0) is not:
+	// it would be written as text that is no date.
+
 	public static implicit operator TomlInputValue(TomlOffsetDateTime value)
 	{
+		Runtime.Assert(TomlDateRules.IsValidDate(value.mYear, value.mMonth, value.mDay), "Invalid date");
+		Runtime.Assert(TomlDateRules.IsValidTime(value.mHour, value.mMinute, value.mSecond, value.mNanosecond), "Invalid time");
+		Runtime.Assert(TomlDateRules.IsValidOffset(value.mOffsetMinutes), "Invalid UTC offset");
 		return TomlInputValue() { mKind = .OffsetDateTime, mOffsetDateTimeValue = value };
 	}
 
 	public static implicit operator TomlInputValue(TomlLocalDateTime value)
 	{
+		Runtime.Assert(TomlDateRules.IsValidDate(value.mYear, value.mMonth, value.mDay), "Invalid date");
+		Runtime.Assert(TomlDateRules.IsValidTime(value.mHour, value.mMinute, value.mSecond, value.mNanosecond), "Invalid time");
 		return TomlInputValue() { mKind = .LocalDateTime, mLocalDateTimeValue = value };
 	}
 
 	public static implicit operator TomlInputValue(TomlLocalDate value)
 	{
+		Runtime.Assert(TomlDateRules.IsValidDate(value.mYear, value.mMonth, value.mDay), "Invalid date");
 		return TomlInputValue() { mKind = .LocalDate, mLocalDateValue = value };
 	}
 
 	public static implicit operator TomlInputValue(TomlLocalTime value)
 	{
+		Runtime.Assert(TomlDateRules.IsValidTime(value.mHour, value.mMinute, value.mSecond, value.mNanosecond), "Invalid time");
 		return TomlInputValue() { mKind = .LocalTime, mLocalTimeValue = value };
 	}
 }

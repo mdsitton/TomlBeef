@@ -53,6 +53,15 @@ static class TomlDateTimeTests
 		AssertInvalid(TomlOffsetDateTime.Create(2024, 4, 31, 8, 0, 0, 0, 0), .InvalidDate, "Invalid date: day 31 is outside 1-30 for 2024-04");
 	}
 
+	/// A date never set is a caller's error, like an invalid one: its text would not read back.
+	[Test(ShouldFail=true)]
+	public static void Set_DateThatHoldsNone()
+	{
+		let doc = scope TomlDocument();
+		TomlLocalDate none = default;
+		doc.RootTable.Set("date", none);
+	}
+
 	[Test]
 	public static void Created_ValuesRoundTripThroughTheDocument()
 	{

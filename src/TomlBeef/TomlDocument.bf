@@ -207,7 +207,7 @@ public class TomlDocument
 	}
 
 	/// @brief Parse a TOML string into this document using this document's ReadConfig.
-	/// @param input The TOML text to parse. Must be valid UTF-8.
+	/// @param input The TOML text to parse. Must be valid UTF-8. Not a view of this document's own text (a string value of it), which reading releases first: copy that.
 	/// @return .Ok on success, or .Err with line/column info on failure. Replace failures leave this document empty; Merge failures leave existing content unchanged.
 	public Result<void, TomlParseError> Read(StringView input)
 	{
@@ -215,7 +215,7 @@ public class TomlDocument
 	}
 
 	/// @brief Parse a TOML string into this document with an explicit configuration.
-	/// @param input The TOML text to parse. Must be valid UTF-8.
+	/// @param input The TOML text to parse. Must be valid UTF-8. Not a view of this document's own text (a string value of it), which reading releases first: copy that.
 	/// @param config Read mode, conflict strategy, and TOML version.
 	/// @return .Ok on success, or .Err with line/column info on failure. Replace failures leave this document empty; Merge failures leave existing content unchanged.
 	public Result<void, TomlParseError> Read(StringView input, TomlReadConfig config)
