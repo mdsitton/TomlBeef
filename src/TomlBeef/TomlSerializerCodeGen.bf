@@ -90,6 +90,15 @@ public static class TomlSerializerCodeGen
 		code.AppendF("}}\npublic {}Result<void, TomlBeef.TomlParseError> TomlWrite(TomlBeef.TomlTable _table)\n{{\n", hide);
 		AppendPart(code, open, 1);
 		code.Append("}\n");
+		if (type.IsValueType)
+		{
+			// A struct has no destructor: what a read made in it is deleted by this, which reads call for
+			// the items and values they replace, and the owner of a struct (or of a List of them) calls
+			code.Append("public void TomlRelease()\n{\n");
+			if (!open)
+				MappingDriver.AppendBody(code, "\t", cEntry, 2);
+			code.Append("}\n");
+		}
 
 		Compiler.EmitAddInterface(type, typeof(ITomlSerializable));
 		Compiler.EmitTypeBody(type, code);
@@ -111,11 +120,11 @@ public static class TomlSerializerCodeGen
 		return type.BaseType != null && type.BaseType != typeof(Object) && type.BaseType.HasCustomAttribute<TomlObjectAttribute>();
 	}
 
-	/// @brief The body of TomlRead (`part` 0) or TomlWrite (1) of `type`, mixed in when the method is
-	/// compiled (through the [Comptime] entry Emit put into the type, so converter lookups see the user's
-	/// project).
+	/// @brief The body of TomlRead (`part` 0), TomlWrite (1) or TomlRelease (2) of `type`, mixed in when the
+	/// method is compiled (through the [Comptime] entry Emit put into the type, so converter lookups see the
+	/// user's project).
 	/// @param type The [TomlObject] type.
-	/// @param part 0: TomlRead, 1: TomlWrite.
+	/// @param part 0: TomlRead, 1: TomlWrite, 2: TomlRelease (structs).
 	/// @param args Unused.
 	/// @return The code.
 	[Comptime]
@@ -124,6 +133,16 @@ public static class TomlSerializerCodeGen
 		var naming = TomlKeyNaming.AsDeclared;
 		if (type.GetCustomAttribute<TomlObjectAttribute>() case .Ok(let attribute))
 			naming = attribute.Naming;
+		if (part == 2)
+		{
+			let release = new String();
+			for (let field in type.GetFields())
+			{
+				if (IsSerialized(type, field))
+					EmitDeleteOwned(release, "\t", scope $"this.{field.Name}", field.FieldType, field.HasCustomAttribute<TomlUseConverterAttribute>(), 0);
+			}
+			return release;
+		}
 		let read = new String();
 		let write = scope String();
 		if (BaseIsObject(type))
@@ -134,7 +153,7 @@ public static class TomlSerializerCodeGen
 
 		for (let field in type.GetFields())
 		{
-			if (field.DeclaringType != type || field.IsStatic || field.IsConst || !field.IsPublic || field.HasCustomAttribute<TomlIgnoreAttribute>())
+			if (!IsSerialized(type, field))
 				continue;
 
 			let key = scope String();
@@ -176,6 +195,13 @@ public static class TomlSerializerCodeGen
 		if (part == 1)
 			read.Set(write);
 		return read;
+	}
+
+	/// Whether `field` is one `type` itself maps.
+	[Comptime]
+	static bool IsSerialized(Type type, FieldInfo field)
+	{
+		return field.DeclaringType == type && !field.IsStatic && !field.IsConst && field.IsPublic && !field.HasCustomAttribute<TomlIgnoreAttribute>();
 	}
 
 	/// How a field or list item of `type` is handled. The TOML scalar types are fixed; any other type
@@ -381,8 +407,12 @@ public static class TomlSerializerCodeGen
 			code.AppendF("\t\t\tif ({0} == null)\n\t\t\t\t{0} = {1};\n", name, NewExpr(type.GetFullName(.. scope .()), "", .. scope .()));
 			// Without an allocator the list owns its object items (Strings, objects, converted classes):
 			// delete them before replacing. With one, the allocator owns what reads create.
-			if (!element.IsValueType)
-				code.AppendF("\t\t\tif (_alloc == null)\n\t\t\t{{\n\t\t\t\tfor (let _old in {})\n\t\t\t\t\tdelete _old;\n\t\t\t}}\n", name);
+			if (Owns(element, false))
+			{
+				code.AppendF("\t\t\tif (_alloc == null)\n\t\t\t{{\n\t\t\t\tfor (let _old in {})\n\t\t\t\t{{\n", name);
+				EmitDeleteOwned(code, "\t\t\t\t\t", "_old", element, false, 0);
+				code.Append("\t\t\t\t}\n\t\t\t}\n");
+			}
 			code.AppendF("\t\t\t{}.Clear();\n\t\t\tfor (int _i < _a.Count)\n\t\t\t{{\n", name);
 			EmitReadElement(code, name, element, elementKind, elementConverter);
 			code.Append("\t\t\t}\n\t\t}\n");
@@ -393,7 +423,7 @@ public static class TomlSerializerCodeGen
 			code.AppendF("\t\t\tif ({0} == null)\n\t\t\t\t{0} = {1};\n\t\t\telse\n\t\t\t{{\n", name, NewExpr(type.GetFullName(.. scope .()), "", .. scope .()));
 			// The dictionary owns its keys and its object values; with an allocator, the allocator does
 			code.AppendF("\t\t\t\tif (_alloc == null)\n\t\t\t\t{{\n\t\t\t\t\tfor (let _old in {})\n\t\t\t\t\t{{\n\t\t\t\t\t\tdelete _old.key;\n", name);
-			EmitDeleteValue(code, "_old.value", valueType, valueKind, "\t\t\t\t\t\t");
+			EmitDeleteOwned(code, "\t\t\t\t\t\t", "_old.value", valueType, false, 0);
 			code.AppendF("\t\t\t\t\t}}\n\t\t\t\t}}\n\t\t\t\t{}.Clear();\n\t\t\t}}\n", name);
 			// Each entry is added first (so the dictionary owns it if reading its value fails), then read
 			// in place through the dictionary's ref indexer, by the same code as a field of that type
@@ -414,16 +444,51 @@ public static class TomlSerializerCodeGen
 		code.Append("\t}\n");
 	}
 
-	/// Appends the deletion of an owned value `expr` of `type` (a dictionary value being replaced): Strings,
-	/// class objects and lists are deleted, a list's object items first; value types need nothing.
+	/// Whether a value of `type` holds what a read creates, to delete when it is replaced: a class, a String
+	/// or a container, or a [TomlObject] struct with a field that does (not one a converter reads).
 	[Comptime]
-	static void EmitDeleteValue(String code, StringView expr, Type type, Kind kind, StringView indent)
+	static bool Owns(Type type, bool converted)
+	{
+		if (!type.IsValueType)
+			return true;
+		if (converted || !type.HasCustomAttribute<TomlObjectAttribute>() || FindRegisteredConverter(type) != null)
+			return false;
+		for (let field in type.GetFields())
+		{
+			if (IsSerialized(type, field) && Owns(field.FieldType, field.HasCustomAttribute<TomlUseConverterAttribute>()))
+				return true;
+		}
+		return false;
+	}
+
+	/// Appends the deletion of a value `expr` of `type` a read made, and of what it holds: a List's items, a
+	/// Dictionary's String keys and values, what a struct releases (Owns). `converted`: a converter reads it.
+	/// `depth` keeps nested loops' variables apart.
+	[Comptime]
+	static void EmitDeleteOwned(String code, StringView indent, StringView expr, Type type, bool converted, int depth)
 	{
 		if (type.IsValueType)
+		{
+			if (Owns(type, converted))
+				code.AppendF("{}({}).TomlRelease();\n", indent, expr);
 			return;
-		if (kind == .List && !ListElement(type).IsValueType)
-			code.AppendF("{0}for (let _item in {1})\n{0}\tdelete _item;\n", indent, expr);
-		code.AppendF("{}delete {};\n", indent, expr);
+		}
+		// (A container may be null: a value whose read failed)
+		let element = ListElement(type);
+		let value = DictionaryValue(type);
+		if (value != null || (element != null && Owns(element, converted)))
+		{
+			code.AppendF("{0}if (({2}) != null)\n{0}{{\n{0}\tfor (let _x{1} in ({2}))\n{0}\t{{\n", indent, depth, expr);
+			if (value != null)
+			{
+				code.AppendF("{}\t\tdelete _x{}.key;\n", indent, depth);
+				EmitDeleteOwned(code, scope $"{indent}\t\t", scope $"_x{depth}.value", value, converted, depth + 1);
+			}
+			else
+				EmitDeleteOwned(code, scope $"{indent}\t\t", scope $"_x{depth}", element, converted, depth + 1);
+			code.AppendF("{0}\t}}\n{0}}}\n", indent);
+		}
+		code.AppendF("{}delete ({});\n", indent, expr);
 	}
 
 	/// An allocation of `typeName(args)` from the read's allocator when there is one, else from the heap.

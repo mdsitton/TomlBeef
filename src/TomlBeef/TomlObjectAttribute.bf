@@ -28,8 +28,10 @@ namespace TomlBeef;
 /// Reading fills an existing object: a key missing from the table leaves its field as it was (unless
 /// the field is [TomlRequired]), a present key replaces the field's value. A String, object or List
 /// field that is null when its key is read gets a new instance, which the type then owns (declare
-/// such fields with `~ delete _` or a container delete). Reading a List replaces its items, deleting
-/// the old String or object items.
+/// such fields with `~ delete _` or a container delete). Reading a List or Dictionary replaces its items,
+/// deleting the old ones. A struct has no destructor: what a read made in it is deleted by its generated
+/// `TomlRelease()`, which is called for the items a read replaces; the owner of a struct, or of a
+/// container of them, calls it at the end.
 [AttributeUsage(.Class | .Struct)]
 public struct TomlObjectAttribute : Attribute, IComptimeTypeApply
 {

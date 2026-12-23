@@ -403,7 +403,27 @@ struct SerPerson
 [TomlObject]
 class SerPeople
 {
-	public List<SerPerson> People ~ { if (_ != null) { for (let person in _) delete person.Name; delete _; } };
+	public List<SerPerson> People ~ { if (_ != null) { for (let person in _) person.TomlRelease(); delete _; } };
+}
+
+// Structs in every kind of container, and in a struct (one that holds a List of itself)
+
+[TomlObject]
+struct SerTeam
+{
+	public String Title;
+	public SerPerson Lead;
+	public List<SerPerson> Members;
+	public Dictionary<String, SerPerson> ByRole;
+	public Dictionary<String, List<SerPerson>> Groups;
+	public List<SerTeam> Sub;
+}
+
+[TomlObject]
+class SerTeams
+{
+	public SerTeam Main ~ _.TomlRelease();
+	public Dictionary<String, SerTeam> Other ~ { if (_ != null) { for (let entry in _) { delete entry.key; entry.value.TomlRelease(); } delete _; } };
 }
 
 // Values TOML, or the field, cannot hold
@@ -942,6 +962,46 @@ static class TomlSerializerTests
 		let people = scope SerPeople();
 		Test.Assert(TomlSerializer.Read("People = [{Name = \"a name long enough to be on the heap by itself\", Age = 1}, {Name = \"another name as long as that, or longer\", Age = \"x\"}]", people) case .Err(let error) && error.mKind == .WrongType);
 		Test.Assert(people.People.Count == 2 && people.People[0].Age == 1 && people.People[1].Name.StartsWith("another"));
+	}
+
+	/// Reading again replaces what structs hold too: nothing of the first read is left behind (test-leaks.sh
+	/// finds it otherwise), nor deleted twice, also after a read that failed midway.
+	[Test]
+	public static void Structs_ReadAgain()
+	{
+		static SerPerson Person(StringView name)
+		{
+			SerPerson person = .();
+			person.Name = new $"{name}, a name long enough for the heap";
+			person.Age = 3;
+			return person;
+		}
+		static SerTeam Team(StringView name, int depth)
+		{
+			SerTeam team = .();
+			team.Title = new $"the title of {name}, long enough for the heap";
+			team.Lead = Person("the lead");
+			team.Members = new .()..Add(Person("one"))..Add(Person("two"));
+			team.ByRole = new .()..Add(new .("first"), Person("a role"));
+			let group = new List<SerPerson>()..Add(Person("a member"));
+			team.Groups = new .()..Add(new .("group"), group);
+			team.Sub = new .();
+			if (depth > 0)
+				team.Sub.Add(Team("a sub", depth - 1));
+			return team;
+		}
+		let teams = scope SerTeams();
+		teams.Main = Team("main", 2);
+		teams.Other = new .()..Add(new .("a"), Team("a", 1));
+		let text = scope String();
+		Test.Assert(TomlSerializer.Write(teams, text) case .Ok);
+		for (int i < 3)
+		{
+			if (TomlSerializer.Read(text, teams) case .Err(let error))
+				Test.FatalError(scope $"{error}\n{text}");
+			Test.Assert(teams.Main.Sub[0].Sub[0].Members[1].Name.StartsWith("two") && teams.Other["a"].Groups["group"].Count == 1);
+			Test.Assert(TomlSerializer.Read("[Main.Groups]\ngroup = 5\n[Other.b]\nTitle = \"a title long enough to be on the heap\"\nMembers = [{Name = 1}]", teams) case .Err);
+		}
 	}
 
 	[Test]
