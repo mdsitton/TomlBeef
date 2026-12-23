@@ -757,18 +757,18 @@ internal class TomlDocumentMetadata
 		return mComments[nodeId.mIndex];
 	}
 
-	/// Comment text becomes `# text` lines, so it must not contain control characters (tab allowed), nor
-	/// newlines unless it is a multi-line leading comment.
+	/// Comment text becomes `# text` lines, so it must be UTF-8 without control characters (tab allowed),
+	/// nor newlines unless it is a multi-line leading comment.
 	internal static bool IsValidCommentText(StringView text, bool allowNewlines)
 	{
-		for (let c in text)
+		for (let c in text.RawChars)
 		{
 			if (c == '\n' && allowNewlines)
 				continue;
 			if (c == '\n' || c == '\r' || (uint8)c == 0x7F || ((uint8)c < 0x20 && c != '\t'))
 				return false;
 		}
-		return true;
+		return TomlChar.IsUtf8(text);
 	}
 
 	/// Replaces a node's leading comment lines (split on '\n'); empty text removes them. The public

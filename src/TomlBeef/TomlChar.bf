@@ -48,6 +48,27 @@ internal static class TomlChar
 		return classes;
 	}
 
+	/// @brief Whether `text` (set in code, so not checked by a read) is well-formed UTF-8.
+	public static bool IsUtf8(StringView text)
+	{
+		char8* p = text.Ptr;
+		int n = text.Length;
+		int i = 0;
+		while (i < n)
+		{
+			if (i + 8 <= n && Swar.IsAscii(Swar.Load64(p + i)))
+			{
+				i += 8;
+				continue;
+			}
+			int length = (uint8)p[i] < 0x80 ? 1 : Utf8.ValidSequenceLength(p, i, n);
+			if (length == 0)
+				return false;
+			i += length;
+		}
+		return true;
+	}
+
 	/// @brief The scan-stop bits of byte `b` (see StopBasicString etc.).
 	[Inline]
 	public static uint8 ScanClass(uint8 b)

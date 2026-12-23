@@ -271,7 +271,38 @@ static class TomlWriterImpl
 			if (c == '\\' || c == '"')
 				needsEscapes = true;
 		}
-		return needsEscapes;
+		return needsEscapes && TomlChar.IsUtf8(s);
+	}
+
+	/// Appends the bytes of `s` from `from` that a basic string holds as they are: printable ASCII other than
+	/// `"` and `\`. @return The offset after them.
+	[Inline]
+	private static int AppendPlainRun(StringView s, int from, String outStr)
+	{
+		char8* p = s.Ptr;
+		int n = s.Length;
+		int i = from;
+		while (i < n && (uint8)p[i] >= 0x20 && (uint8)p[i] < 0x7F && p[i] != '"' && p[i] != '\\')
+			i++;
+		if (i > from)
+			outStr.Append(p + from, i - from);
+		return i;
+	}
+
+	/// Appends the character of a basic string that starts with the non-ASCII byte `s[i]`, or U+FFFD for a
+	/// byte that is not UTF-8 (text set in code: TOML cannot hold it, and as it is the document would not read
+	/// back). @return The bytes taken.
+	[NoInline]
+	private static int AppendNonAscii(StringView s, int i, String outStr)
+	{
+		int length = Utf8.ValidSequenceLength(s.Ptr, i, s.Length);
+		if (length == 0)
+		{
+			outStr.Append("\u{FFFD}");
+			return 1;
+		}
+		outStr.Append(s.Ptr + i, length);
+		return length;
 	}
 
 	private static void WriteBasicString(StringView s, String outStr, TomlVersion version)
@@ -279,6 +310,9 @@ static class TomlWriterImpl
 		outStr.Append('"');
 		for (int i = 0; i < s.Length; i++)
 		{
+			i = AppendPlainRun(s, i, outStr);
+			if (i == s.Length)
+				break;
 			char8 c = s[i];
 			switch (c)
 			{
@@ -296,7 +330,9 @@ static class TomlWriterImpl
 				outStr.Append("\\e");
 			break;
 			default:
-				if ((uint8)c < 0x20 || (uint8)c == 0x7F)
+				if ((uint8)c >= 0x80)
+					i += AppendNonAscii(s, i, outStr) - 1;
+				else if ((uint8)c < 0x20 || (uint8)c == 0x7F)
 				{
 					outStr.Append("\\u00");
 					uint8 cb = (uint8)c;
@@ -314,15 +350,18 @@ static class TomlWriterImpl
 
 	private static void WriteLiteralString(StringView s, String outStr, TomlVersion version)
 	{
-		// Pre-scan: literal strings can't contain ', newlines, or control chars (except tab)
-		for (int i = 0; i < s.Length; i++)
+		// Pre-scan: literal strings can't contain ', newlines, or control chars (except tab), nor what is
+		// not UTF-8
+		bool fits = TomlChar.IsUtf8(s);
+		for (int i = 0; i < s.Length && fits; i++)
 		{
 			char8 c = s[i];
-			if (c == '\'' || c == '\n' || c == '\r' || (uint8)c == 0x7F || ((uint8)c < 0x20 && c != '\t'))
-			{
-				WriteBasicString(s, outStr, version);
-				return;
-			}
+			fits = !(c == '\'' || c == '\n' || c == '\r' || (uint8)c == 0x7F || ((uint8)c < 0x20 && c != '\t'));
+		}
+		if (!fits)
+		{
+			WriteBasicString(s, outStr, version);
+			return;
 		}
 		outStr.Append('\'');
 		outStr.Append(s);
@@ -338,6 +377,9 @@ static class TomlWriterImpl
 			outStr.Append('\n');
 		for (int i = 0; i < s.Length; i++)
 		{
+			i = AppendPlainRun(s, i, outStr);
+			if (i == s.Length)
+				break;
 			char8 c = s[i];
 			switch (c)
 			{
@@ -349,7 +391,9 @@ static class TomlWriterImpl
 			case '\f': outStr.Append("\\f"); break;
 			case '\r': outStr.Append("\\r"); break;
 			default:
-				if ((uint8)c < 0x20 || (uint8)c == 0x7F)
+				if ((uint8)c >= 0x80)
+					i += AppendNonAscii(s, i, outStr) - 1;
+				else if ((uint8)c < 0x20 || (uint8)c == 0x7F)
 				{
 					outStr.Append("\\u00");
 					uint8 cb = (uint8)c;
@@ -379,14 +423,16 @@ static class TomlWriterImpl
 				return;
 			}
 		}
-		for (int i = 0; i < s.Length; i++)
+		bool fits = TomlChar.IsUtf8(s);
+		for (int i = 0; i < s.Length && fits; i++)
 		{
 			char8 c = s[i];
-			if (c == '\r' || (uint8)c == 0x7F || ((uint8)c < 0x20 && c != '\t' && c != '\n'))
-			{
-				WriteMultiLineBasicString(s, outStr, version, leadingNewline);
-				return;
-			}
+			fits = !(c == '\r' || (uint8)c == 0x7F || ((uint8)c < 0x20 && c != '\t' && c != '\n'));
+		}
+		if (!fits)
+		{
+			WriteMultiLineBasicString(s, outStr, version, leadingNewline);
+			return;
 		}
 		outStr.Append('\''); outStr.Append('\''); outStr.Append('\'');
 		if (leadingNewline || s.StartsWith('\n'))

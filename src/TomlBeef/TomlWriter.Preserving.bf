@@ -402,15 +402,16 @@ extension TomlWriterImpl
 		AppendKey(key, dest, version);
 	}
 
-	/// A literal-quoted key cannot contain a single quote, a newline, or other control characters.
+	/// A literal-quoted key cannot contain a single quote, a newline, or other control characters (nor what
+	/// is not UTF-8, which a basic one replaces).
 	private static bool IsLiteralKeyRepresentable(StringView key)
 	{
-		for (let c in key)
+		for (let c in key.RawChars)
 		{
 			if (c == '\'' || c == '\n' || c == '\r' || (uint8)c == 0x7F || ((uint8)c < 0x20 && c != '\t'))
 				return false;
 		}
-		return true;
+		return TomlChar.IsUtf8(key);
 	}
 
 	/// Write an array preserving element tokens where possible.

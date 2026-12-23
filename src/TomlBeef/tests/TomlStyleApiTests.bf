@@ -517,6 +517,45 @@ static class TomlStyleApiTests
 		AssertContains(output, "m = 8");
 	}
 
+	/// Text set in code that is not UTF-8 is written with U+FFFD for the bytes at fault, in every string and
+	/// key style, so the document reads back; a comment of it is refused.
+	[Test]
+	public static void TextThatIsNotUtf8()
+	{
+		for (int cut in 1 ... 3)
+		{
+			// A sequence cut short at the end of the text, in memory where more bytes follow
+			let bytes = scope String("\\ é \u{1F600}yz");
+			StringView broken = .(bytes, 0, 5 + cut);
+			let expected = scope String("\\ é ");
+			for (int i < cut)
+				expected.Append("\u{FFFD}");
+			for (bool preserve in bool[](false, true))
+			{
+				let doc = scope TomlDocument();
+				if (preserve)
+					ReadPreserving(doc, "'q' = 'l'\n\"b\" = \"b\"\nml = '''\na\nb'''\nmb = \"\"\"\na\nb\"\"\"\n");
+				for (let key in StringView[]("q", "b", "ml", "mb", broken))
+					doc.RootTable.Set(key, broken);
+				let array = doc.AddArray("list");
+				array.Add(broken);
+				if (preserve)
+				{
+					Test.Assert(!doc.RootTable.SetComment("q", broken) && !doc.SetFileHeaderComment(broken));
+					Test.Assert(doc.RootTable.SetComment("q", "é Đ \u{1F600}"));
+				}
+				let output = doc.Write(.. scope String());
+				let again = scope TomlDocument();
+				if (again.Read(output) case .Err(let error))
+					Test.Assert(false, scope $"{error.mMessage}\n{output}");
+				for (let key in StringView[]("q", "b", "ml", "mb", expected))
+					Test.Assert(again.RootTable.TryGetString(key, let value) && value == expected, output);
+				Test.Assert(again.RootTable.TryGetArray("list", let list));
+				Test.Assert(list.TryGetString(0, let item) && item == expected, output);
+			}
+		}
+	}
+
 	[Test]
 	public static void NearbyStyle_StringsAndArraysFollowDocumentHabits()
 	{
