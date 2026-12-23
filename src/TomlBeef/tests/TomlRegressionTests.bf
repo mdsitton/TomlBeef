@@ -514,6 +514,24 @@ static class TomlRegressionTests
 		}
 	}
 
+	// B14: a float token was copied to the stack whole (FormatCore 0.1.5): 1 MB ones on a 256 KB stack
+
+	[Test]
+	public static void B14_LongFloatsStayOffTheStack()
+	{
+		let input = scope String()..Append("a = 1.");
+		input.Append('5', 1 << 20);
+		input.Append("\nb = 1_0.");
+		input.Append('5', 1 << 20);
+		TomlDocument doc = scope .();
+		bool ok = false;
+		let thread = scope System.Threading.Thread(new [&]() => { ok = doc.Read(input) case .Ok; }, 256 * 1024);
+		thread.Start(false);
+		thread.Join();
+		Test.Assert(ok);
+		Test.Assert(doc.RootTable.GetFloat("a", 0) == 1.5555555555555556 && doc.RootTable.GetFloat("b", 0) == 10.555555555555555);
+	}
+
 	// FormatCore B2: floats off the fast path (underscores, more digits than an exact mantissa) were
 	// parsed by corlib's Double.Parse, which follows the current culture's decimal separator
 

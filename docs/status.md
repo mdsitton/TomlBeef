@@ -17,15 +17,15 @@ one insertion guard in the resolver, allocation-free path walking, `ReleaseCache
 
 | Check | Expected result |
 |-------|-----------------|
-| `beefbuild -test` (Debug checks) | 327/327 pass |
-| `beefbuild -test -config=TestRelease` (Release settings) | 327/327 pass |
+| `beefbuild -test` (Debug checks) | 333/333 pass |
+| `beefbuild -test -config=TestRelease` (Release settings) | 333/333 pass |
 | `bash ./test-leaks.sh` | PASS: no leaks detected |
 | `./test-toml.sh` | 266 valid (semantic JSON match), 503 invalid rejected, exit 0 |
 | `./test-roundtrip.sh` | 266 pass, 0 mismatch, 0 crash, exit 0 |
 | `./test-encoder.sh` | 266 pass (fixture JSON → TOML → JSON), exit 0 |
 | `./test-official-toml.sh` | Upstream toml-test v2.2.0 (requires Go). 1.0: 205 valid, 205 encoder, 474 invalid. 1.1: 214 valid, 214 encoder, 467 invalid. All pass |
 | `bash ./test-codegen.sh` | 10/10 `[TomlObject]` build fixtures as expected (tests/codegen, with a second project depending on TomlBeef) |
-| `bash ./win-test.sh` (Windows, Proton) | 327/327 in Test and TestRelease |
+| `bash ./win-test.sh` (Windows, Proton) | 333/333 in Test and TestRelease |
 | FormatCore's `bash tools/sync.sh <TomlBeef> --check` (run in a FormatCore checkout) | PASS (vendored scripts and AGENTS.md's shared block match FormatCore) |
 | `bash bench/instructions.sh` | The table below (instructions per byte; Release `TomlTester -bench-loop`) |
 
@@ -73,7 +73,20 @@ Sizes are rough: S ≈ hours, M ≈ a day or two, L ≈ multi-day.
 
 ### Correctness bugs
 
-None known. Add rows here (ID `B<n>`, problem, where, size) as bugs are found. (B1–B13 from the
+Found by the audit of 2026-12-23, each reproduced, not fixed yet (add rows, ID `B<n>`, as bugs are
+found):
+
+| ID | Problem | Size |
+|----|---------|------|
+| B15 | A streamed Merge into an empty document that fails past the first buffer keeps what it read (`ReadFailure` asks `ShouldParseDirectly` again, which is false for Merge); a comment-only PreserveStyle document loses its comments on any failed merge. Decide once, before reading | S |
+| B16 | `[TomlAlias]` naming a parent of the new key (`Key = "server.http"`, alias `server`) moves the table into itself and loses the rest of it (`TomlDocument.MoveHome`) | S |
+| B17 | `Parse`/`ParseFile` keep the caller's `SourceName` view in `doc.ReadConfig`: a later `Read` uses it after it was freed | S |
+| B18 | Unset date/time values write as `0000-00-00`, which does not read back, with `.Ok` | S |
+| B19 | Typed mapping: an enum value that is no case is not written, without an error; `1e300` into a `float` is infinity; a struct List item that fails midway leaks its Strings | M |
+| B20 | "Reserved escape" prints one byte of a multi-byte character | S |
+| B21 | Documentation that is not true: README "Release builds trust the caller" (date constructors abort), the clone recipe (`Clear` drops the formatting it says is kept), `ReadFile` checking `MaxInputBytes` after loading, `MaxTokenBytes` for values only; architecture.md §2 lists two files that are gone | S |
+
+(B1–B13 from the
 [review](review.md) are fixed. Fixed in the move onto FormatCore (2026-10-03), with regression tests:
 the slow-path float parse followed the current culture's decimal separator (FormatCore B2,
 `FloatsIgnoreTheCurrentCulture`); the table index was unseeded (B3, `TableIndexesAreSeededPerTable`);

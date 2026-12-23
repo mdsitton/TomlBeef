@@ -550,8 +550,8 @@ the normal path. Output is appended to the caller's `String`, and writing never 
     header.
   - The header path is one shared buffer, appended and truncated per level, so deep documents
     need no per-level copies.
-- An empty array of tables (non-static, `Count == 0`) has no `[[header]]` form, so it is written in
-  phase 1 as `key = []`.
+- An empty array of tables (non-static, `Count == 0`), or one that was given a value that is not a
+  table, has no `[[header]]` form, so it is written in phase 1 as `key = [...]` (`IsWrittenInline`).
 - Keys are bare when every character is a bare-key character; otherwise they are written as basic
   quoted strings.
 - Strings are basic, except that a value with a backslash or double quote is written as a literal
@@ -730,11 +730,13 @@ that table to the multi-line layout on 1.1 writes, since only that layout can ho
 6. Otherwise, the normal-mode writer.
 
 Tables use the same three-phase order as normal mode, with some additions. Leading and trailing
-comments are written around entries and headers. Header blocks are separated by a blank line. A
-sub-table that was created by a dotted key (origin `Implicit`) or whose entries were written as
-dotted keys (`HasDottedPreference`) is written back as `parent.key = value` lines instead of a
-`[header]`; under a `[header]` those keys are relative to it. Newlines follow the document's
-newline style.
+comments are written around entries and headers. Header blocks are separated by a blank line.
+Tables created by dotted keys (origin `Implicit`, nothing else: a merge can put an entry written as a
+dotted key into a `[header]` table) are phase 1 lines at their place among the parent's keys
+(`WriteLinesPreserving`), before any header, which would take the lines after it into its own table;
+phase 2 only descends into them for their `[header]` and `[[header]]` descendants. A table the source
+gave no header (`[a.b]` defines `a`: `ImplicitHeaderSuper`) gets none, unless it now has lines or a
+comment of its own. Newlines follow the document's newline style.
 
 **Blank lines** are kept (runs collapse to one). A blank line before a node's comment block (or
 before the node itself) is the comment set's `mSeparatedByBlankLine`; a blank line inside or after
