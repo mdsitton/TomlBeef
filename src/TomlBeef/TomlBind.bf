@@ -1,5 +1,7 @@
 using System;
 using System.Collections;
+using FormatCore;
+using internal FormatCore;
 using internal TomlBeef;
 
 namespace TomlBeef;
@@ -66,6 +68,25 @@ public static class TomlBind
 			value = asInteger;
 		else
 			value = Try!(table.CheckValueType(key, key, found, "float")).AsFloat;
+		return true;
+	}
+
+	/// @brief Read a float field: as the double overload, within the range of a float.
+	/// @param table The table.
+	/// @param key The key.
+	/// @param required Whether a missing key is an error.
+	/// @param value Receives the number when the key is present.
+	/// @return True if the key was present, or the error (a finite number that a float would hold as
+	/// infinity is InvalidValue).
+	public static Result<bool, TomlParseError> ReadFloat(TomlTable table, StringView key, bool required, out float value)
+	{
+		value = 0;
+		double wide;
+		if (!Try!(ReadFloat(table, key, required, out wide)))
+			return false;
+		value = (float)wide;
+		if (value.IsInfinity && !wide.IsInfinity)
+			return .Err(table.MakeError(key, scope $"{wide} is outside the range of a float"));
 		return true;
 	}
 
@@ -238,6 +259,19 @@ public static class TomlBind
 		return Try!(Element(array, index, "float")).AsFloat;
 	}
 
+	/// @brief Read array item `index` as ElementFloat does, within the range of a float.
+	/// @param array The array.
+	/// @param index The item.
+	/// @return The number, or the error.
+	public static Result<float, TomlParseError> ElementFloat32(TomlArray array, int index)
+	{
+		double wide = Try!(ElementFloat(array, index));
+		float value = (float)wide;
+		if (value.IsInfinity && !wide.IsInfinity)
+			return .Err(array.MakeError(index, scope $"{wide} is outside the range of a float"));
+		return value;
+	}
+
 	/// @brief Read array item `index` as a boolean.
 	/// @param array The array.
 	/// @param index The item.
@@ -367,6 +401,85 @@ public static class TomlBind
 			array.Add(value);
 	}
 
+	/// @brief Write a double field. An integer there that reads as it (`10` for 10.0) stays.
+	/// @param table The table.
+	/// @param key The key.
+	/// @param value The value.
+	public static void WriteFloat(TomlTable table, StringView key, double value)
+	{
+		if (!table.TryGetValue(key, let held) || !Holds(held, value))
+			table.Set(key, value);
+	}
+
+	/// @brief Write a float field, in its own shortest digits (`0.1`, not the double's
+	/// `0.10000000149011612`). A number there that reads as it stays.
+	/// @param table The table.
+	/// @param key The key.
+	/// @param value The value.
+	public static void WriteFloat(TomlTable table, StringView key, float value)
+	{
+		if (!table.TryGetValue(key, let held) || !Holds(held, value))
+			table.Set(key, Widened(value));
+	}
+
+	/// @brief Write list item `index` as WriteItem does, by WriteFloat's rules.
+	/// @param array The array.
+	/// @param index The item.
+	/// @param value The value.
+	public static void WriteFloatItem(TomlArray array, int index, double value)
+	{
+		if (index >= array.Count || !Holds(array.GetValueAt(index), value))
+			WriteItem(array, index, value);
+	}
+
+	/// @brief The same for a float.
+	/// @param array The array.
+	/// @param index The item.
+	/// @param value The value.
+	public static void WriteFloatItem(TomlArray array, int index, float value)
+	{
+		if (index >= array.Count || !Holds(array.GetValueAt(index), value))
+			WriteItem(array, index, Widened(value));
+	}
+
+	/// Whether a value reads as `value` in a double field.
+	static bool Holds(TomlValue held, double value)
+	{
+		if (held case .Float(let number))
+			return SameNumber(number, value);
+		return held case .Integer(let integer) && SameNumber((double)integer, value);
+	}
+
+	/// The same in a float field.
+	static bool Holds(TomlValue held, float value)
+	{
+		if (held case .Float(let number))
+			return SameNumber((float)number, value);
+		return held case .Integer(let integer) && SameNumber((float)(double)integer, value);
+	}
+
+	/// Equal, a zero with its sign and a NaN included.
+	static bool SameNumber(double a, double b)
+	{
+		if (a.IsNaN || b.IsNaN)
+			return a.IsNaN && b.IsNaN;
+		return a == b && FloatBits.IsNegative(a) == FloatBits.IsNegative(b);
+	}
+
+	/// The double nearest to a float's shortest text, which is what is written, unless that rounds to
+	/// another float.
+	static double Widened(float value)
+	{
+		if (value.IsFinite)
+		{
+			let text = scope String();
+			ShortestDouble.Append(text, value, FloatLayout.TomlCanonical);
+			if (DecimalParse.ParseDouble(text, let nearest, false) && (float)nearest == value)
+				return nearest;
+		}
+		return value;
+	}
+
 	/// @brief The table to write list item `index` (a [TomlObject]) into: the existing table there, a new
 	/// table replacing another value there, or a new table appended.
 	/// @param array The array.
@@ -412,6 +525,63 @@ public static class TomlBind
 		if (value > (uint64)int64.MaxValue)
 			return .Err(TomlParseError(.InvalidValue, scope $"{key}: {value} is above the largest TOML integer", 0, 0, 0));
 		return .Ok;
+	}
+
+	/// @brief Check that a date/time field holds one before it is written: one never set (month 0) would be
+	/// text that does not read back.
+	/// @param key The key being written, for the message.
+	/// @param value The value.
+	/// @return .Ok, or InvalidValue.
+	public static Result<void, TomlParseError> CheckWritable(StringView key, TomlLocalDate value)
+	{
+		return Described(key, TomlDateRules.CheckDate(value.mYear, value.mMonth, value.mDay));
+	}
+
+	/// @brief The same for a local time.
+	/// @param key The key being written, for the message.
+	/// @param value The value.
+	/// @return .Ok, or InvalidValue.
+	public static Result<void, TomlParseError> CheckWritable(StringView key, TomlLocalTime value)
+	{
+		return Described(key, TomlDateRules.CheckTime(value.mHour, value.mMinute, value.mSecond, value.mNanosecond));
+	}
+
+	/// @brief The same for a local date-time.
+	/// @param key The key being written, for the message.
+	/// @param value The value.
+	/// @return .Ok, or InvalidValue.
+	public static Result<void, TomlParseError> CheckWritable(StringView key, TomlLocalDateTime value)
+	{
+		Try!(Described(key, TomlDateRules.CheckDate(value.mYear, value.mMonth, value.mDay)));
+		return Described(key, TomlDateRules.CheckTime(value.mHour, value.mMinute, value.mSecond, value.mNanosecond));
+	}
+
+	/// @brief The same for an offset date-time.
+	/// @param key The key being written, for the message.
+	/// @param value The value.
+	/// @return .Ok, or InvalidValue.
+	public static Result<void, TomlParseError> CheckWritable(StringView key, TomlOffsetDateTime value)
+	{
+		Try!(Described(key, TomlDateRules.CheckDate(value.mYear, value.mMonth, value.mDay)));
+		Try!(Described(key, TomlDateRules.CheckTime(value.mHour, value.mMinute, value.mSecond, value.mNanosecond)));
+		return Described(key, TomlDateRules.CheckOffset(value.mOffsetMinutes));
+	}
+
+	/// The date rules' error as an InvalidValue of `key`.
+	static Result<void, TomlParseError> Described(StringView key, Result<void, TomlParseError> checkedValue)
+	{
+		if (checkedValue case .Err(let error))
+			return .Err(TomlParseError(.InvalidValue, scope $"{key}: {error.mMessage}", 0, 0, 0));
+		return .Ok;
+	}
+
+	/// @brief The error for an enum value that is none of its cases, which has no name to write.
+	/// @param key The key being written.
+	/// @param value The value.
+	/// @return An InvalidValue error.
+	public static TomlParseError NoCase(StringView key, int64 value)
+	{
+		return TomlParseError(.InvalidValue, scope $"{key}: {value} is none of the enum's cases", 0, 0, 0);
 	}
 
 	/// @brief The error for a string that names no case of an enum field.

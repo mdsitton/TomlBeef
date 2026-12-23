@@ -355,7 +355,7 @@ public static class TomlSerializerCodeGen
 			IntegerRange(type, min, max);
 			code.AppendF("\t\tint64 _v;\n\t\tif (Try!(TomlBeef.TomlBind.ReadInteger(_table, {}, {}, {}, {}, out _v)))\n\t\t\t{} = (.)_v;\n", key, req, min, max, name);
 		case .Float:
-			code.AppendF("\t\tdouble _v;\n\t\tif (Try!(TomlBeef.TomlBind.ReadFloat(_table, {}, {}, out _v)))\n\t\t\t{} = (.)_v;\n", key, req, name);
+			code.AppendF("\t\t{} _v;\n\t\tif (Try!(TomlBeef.TomlBind.ReadFloat(_table, {}, {}, out _v)))\n\t\t\t{} = _v;\n", type == typeof(float) ? "float" : "double", key, req, name);
 		case .Bool:
 			code.AppendF("\t\tbool _v;\n\t\tif (Try!(TomlBeef.TomlBind.ReadBool(_table, {}, {}, out _v)))\n\t\t\t{} = _v;\n", key, req, name);
 		case .String:
@@ -446,7 +446,7 @@ public static class TomlSerializerCodeGen
 			IntegerRange(type, min, max);
 			code.AppendF("{}{}.Add((.)Try!(TomlBeef.TomlBind.ElementInteger(_a, _i, {}, {})));\n", indent, name, min, max);
 		case .Float:
-			code.AppendF("{}{}.Add((.)Try!(TomlBeef.TomlBind.ElementFloat(_a, _i)));\n", indent, name);
+			code.AppendF("{}{}.Add(Try!(TomlBeef.TomlBind.{}(_a, _i)));\n", indent, name, type == typeof(float) ? "ElementFloat32" : "ElementFloat");
 		case .Bool:
 			code.AppendF("{}{}.Add(Try!(TomlBeef.TomlBind.ElementBool(_a, _i)));\n", indent, name);
 		case .String:
@@ -468,9 +468,11 @@ public static class TomlSerializerCodeGen
 		case .Object:
 			let typeName = type.GetFullName(.. scope .());
 			code.AppendF("{}let _t = Try!(TomlBeef.TomlBind.ElementTable(_a, _i));\n", indent);
+			// Added before reading, so that what it read is in the list, for its owner to free, even if
+			// reading the rest fails
 			if (type.IsValueType)
-				code.AppendF("{0}{1} _o = .();\n{0}Try!(_o.TomlRead(_t, _alloc));\n{0}{2}.Add(_o);\n", indent, typeName, name);
-			else // added before reading, so the list owns it even if reading fails
+				code.AppendF("{0}{1}.Add(.());\n{0}Try!({1}[{1}.Count - 1].TomlRead(_t, _alloc));\n", indent, name);
+			else
 				code.AppendF("{0}let _o = {1};\n{0}{2}.Add(_o);\n{0}Try!(_o.TomlRead(_t, _alloc));\n", indent, NewExpr(typeName, "", .. scope .()), name);
 		case .Converter:
 			// Read in place into a new default item, which the list already owns if reading fails
@@ -490,9 +492,11 @@ public static class TomlSerializerCodeGen
 				code.AppendF("\tTry!(TomlBeef.TomlBind.CheckWritable({}, (uint64){}));\n", key, name);
 			code.AppendF("\t_table.Set({}, (int64){});\n", key, name);
 		case .Float:
-			code.AppendF("\t_table.Set({}, (double){});\n", key, name);
-		case .Bool, .OffsetDateTime, .LocalDateTime, .LocalDate, .LocalTime:
+			code.AppendF("\tTomlBeef.TomlBind.WriteFloat(_table, {}, {});\n", key, name);
+		case .Bool:
 			code.AppendF("\t_table.Set({}, {});\n", key, name);
+		case .OffsetDateTime, .LocalDateTime, .LocalDate, .LocalTime:
+			code.AppendF("\tTry!(TomlBeef.TomlBind.CheckWritable({0}, {1}));\n\t_table.Set({0}, {1});\n", key, name);
 		case .String:
 			code.AppendF("\tif ({0} != null)\n\t\t_table.Set({1}, (StringView){0});\n\telse\n\t\t_table.Remove({1});\n", name, key);
 		case .Enum:
@@ -505,7 +509,7 @@ public static class TomlSerializerCodeGen
 				AppendLiteral(code, field.Name);
 				code.Append(");\n");
 			}
-			code.Append("\t}\n");
+			code.AppendF("\tdefault: return .Err(TomlBeef.TomlBind.NoCase({}, (int64){}));\n\t}}\n", key, name);
 		case .Object:
 			// Into the existing table when there is one, so its other keys and comments stay
 			if (type.IsValueType)
@@ -520,7 +524,7 @@ public static class TomlSerializerCodeGen
 			StringView ofTables = (elementKind == .Object) ? "true" : "false";
 			code.AppendF("\tif ({0} != null)\n\t{{\n\t\tlet _a = TomlBeef.TomlBind.WriteArray(_table, {1}, {2});\n\t\tint _i = 0;\n\t\tfor (let _e in {0})\n\t\t{{\n",
 				name, key, ofTables);
-			EmitWriteElement(code, element, elementKind, elementConverter);
+			EmitWriteElement(code, key, element, elementKind, elementConverter);
 			code.AppendF("\t\t\t_i++;\n\t\t}}\n\t\tTomlBeef.TomlBind.TrimArray(_a, _i);\n\t}}\n\telse\n\t\t_table.Remove({});\n", key);
 		case .Dictionary:
 			// The dictionary is the whole table: written into the existing one in place (entries that stay
@@ -541,22 +545,24 @@ public static class TomlSerializerCodeGen
 		}
 	}
 
-	/// Writes list item `_e` as item `_i` of array `_a`. A null String or object item is skipped (the
-	/// `continue` also skips the caller's `_i++`, so later items close the gap).
+	/// Writes list item `_e` as item `_i` of array `_a` (the list is `key`, for errors). A null String or
+	/// object item is skipped (the `continue` also skips the caller's `_i++`, so later items close the gap).
 	[Comptime]
-	static void EmitWriteElement(String code, Type type, Kind kind, Type converter)
+	static void EmitWriteElement(String code, StringView key, Type type, Kind kind, Type converter)
 	{
 		StringView indent = "\t\t\t";
 		switch (kind)
 		{
 		case .Integer:
 			if (type.Size == 8 && !type.IsSigned)
-				code.AppendF("{}Try!(TomlBeef.TomlBind.CheckWritable(\"[]\", (uint64)_e));\n", indent);
+				code.AppendF("{}Try!(TomlBeef.TomlBind.CheckWritable({}, (uint64)_e));\n", indent, key);
 			code.AppendF("{}TomlBeef.TomlBind.WriteItem(_a, _i, (int64)_e);\n", indent);
 		case .Float:
-			code.AppendF("{}TomlBeef.TomlBind.WriteItem(_a, _i, (double)_e);\n", indent);
-		case .Bool, .OffsetDateTime, .LocalDateTime, .LocalDate, .LocalTime:
+			code.AppendF("{}TomlBeef.TomlBind.WriteFloatItem(_a, _i, _e);\n", indent);
+		case .Bool:
 			code.AppendF("{}TomlBeef.TomlBind.WriteItem(_a, _i, _e);\n", indent);
+		case .OffsetDateTime, .LocalDateTime, .LocalDate, .LocalTime:
+			code.AppendF("{0}Try!(TomlBeef.TomlBind.CheckWritable({1}, _e));\n{0}TomlBeef.TomlBind.WriteItem(_a, _i, _e);\n", indent, key);
 		case .String:
 			code.AppendF("{0}if (_e == null)\n{0}\tcontinue;\n{0}TomlBeef.TomlBind.WriteItem(_a, _i, (StringView)_e);\n", indent);
 		case .Enum:
@@ -569,7 +575,7 @@ public static class TomlSerializerCodeGen
 				AppendLiteral(code, field.Name);
 				code.Append(");\n");
 			}
-			code.AppendF("{}}}\n", indent);
+			code.AppendF("{0}default: return .Err(TomlBeef.TomlBind.NoCase({1}, (int64)_e));\n{0}}}\n", indent, key);
 		case .Object:
 			if (!type.IsValueType)
 				code.AppendF("{0}if (_e == null)\n{0}\tcontinue;\n", indent);

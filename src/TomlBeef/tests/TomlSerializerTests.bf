@@ -374,6 +374,59 @@ class SerMovedListener
 	public int32 Port;
 }
 
+[TomlObject(Key = "server.http"), TomlAlias("server")]
+class SerHttpSection
+{
+	public int32 Port;
+}
+
+[TomlObject]
+class SerNumbers
+{
+	public float Ratio;
+	public List<float> Ratios ~ delete _;
+	public double Wide;
+	public List<double> Wides ~ delete _;
+	public int32 Size;
+	public String Name ~ delete _;
+}
+
+// A struct that holds a String, freed by the object that has the list
+
+[TomlObject]
+struct SerPerson
+{
+	public String Name;
+	public int32 Age;
+}
+
+[TomlObject]
+class SerPeople
+{
+	public List<SerPerson> People ~ { if (_ != null) { for (let person in _) delete person.Name; delete _; } };
+}
+
+// Values TOML, or the field, cannot hold
+
+[TomlObject]
+class SerDates
+{
+	public TomlLocalDate Day;
+	public TomlLocalDateTime At;
+	public TomlOffsetDateTime Stamp;
+	public TomlLocalTime Time;
+	public List<TomlLocalDate> Days;
+	public SerLogLevel Level;
+	public List<SerLogLevel> Levels;
+}
+
+[TomlObject]
+class SerRatio
+{
+	public float Ratio;
+	public List<float> Ratios ~ delete _;
+}
+
 // Dictionary<String, T> fields: tables whose keys are the dictionary's
 
 [TomlObject(Naming = .SnakeCase)]
@@ -799,6 +852,96 @@ static class TomlSerializerTests
 		let whole = scope SerKeyed();
 		ReadOk("Port = 5\n[server]\nPort = 6", whole);
 		Test.Assert(whole.Port == 5);
+	}
+
+	/// An alias that is a parent of the new key: the old table stays, with the new one in it (moving it
+	/// into itself lost the rest of it).
+	[Test]
+	public static void Aliases_ParentOfTheNewKey()
+	{
+		let doc = scope TomlDocument();
+		Test.Assert(doc.Read("[server]\nPort = 3\nhost = \"a\"\n[server.tls]\non = true\n") case .Ok);
+		let http = scope SerHttpSection();
+		Test.Assert(doc.Deserialize(http) case .Ok && http.Port == 3);
+		http.Port = 4;
+		Test.Assert(doc.Serialize(http) case .Ok);
+		let reread = scope TomlDocument();
+		Test.Assert(reread.Read(doc.Write(.. scope String())) case .Ok);
+		Test.Assert(reread.GetInteger("server.http.Port", 0) == 4 && reread.GetString("server.host", "") == "a" && reread.GetBool("server.tls.on", false));
+		let again = scope SerHttpSection();
+		Test.Assert(reread.Deserialize(again) case .Ok && again.Port == 4);
+	}
+
+	/// What TOML cannot hold, or a field cannot, is an error, not a value written or read as another.
+	[Test]
+	public static void Values_ThatDoNotFitAreErrors()
+	{
+		static void Rejects<T>(T source, StringView key) where T : ITomlSerializable
+		{
+			let doc = scope TomlDocument();
+			Test.Assert(doc.Serialize(source, true) case .Err(let error) && error.mKind == .InvalidValue && error.mMessage.Contains(key),
+				doc.Write(.. scope String()));
+		}
+		// Dates and times never set (month 0), as fields, List items and Dictionary values
+		let dates = scope SerDates();
+		Rejects(dates, "Day");
+		dates.Day = .(2024, 5, 1);
+		Rejects(dates, "At");
+		dates.At = .(2024, 5, 1, 12, 0, 0, 0);
+		dates.Stamp = .(2024, 5, 1, 12, 0, 0, 0, 0);
+		Test.Assert(scope TomlDocument().Serialize(dates, true) case .Ok);
+		dates.Days = scope:: .();
+		dates.Days.Add(default);
+		Rejects(dates, "Days");
+		dates.Days.Clear();
+		// An enum value that is no case, as a field and as an item
+		dates.Level = (SerLogLevel)77;
+		Rejects(dates, "Level");
+		dates.Level = default;
+		dates.Levels = scope:: .();
+		dates.Levels.Add((SerLogLevel)77);
+		Rejects(dates, "Levels");
+		dates.Days = null;
+		dates.Levels = null;
+
+		// A finite number beyond a float; infinity stays
+		let ratio = scope SerRatio();
+		Test.Assert(TomlSerializer.Read("Ratio = 1e300", ratio) case .Err(let error) && error.mKind == .InvalidValue && error.mLine == 1);
+		Test.Assert(TomlSerializer.Read("Ratios = [1.5, -1e39]", ratio) case .Err(let item) && item.mKind == .InvalidValue);
+		Test.Assert(TomlSerializer.Read("Ratio = 3.4e38\nRatios = [inf, 1]", ratio) case .Ok);
+		Test.Assert(ratio.Ratio == 3.4e38f && ratio.Ratios[0].IsInfinity && ratio.Ratios[1] == 1);
+	}
+
+	/// Writing an unchanged object into the document it came from changes nothing, however its values are
+	/// written there; a changed float is written in its own shortest digits.
+	[Test]
+	public static void Values_UnchangedOnesKeepTheirText()
+	{
+		const String input = "Ratio = 0.1 # f\nRatios = [1_0.50, 2, 1e1, nan]\nWide = 10.500\nWides = [10, 1.5E+3, -0.0]\nSize = 0x00_FF\nName = 'raw'\n";
+		let doc = scope TomlDocument();
+		Test.Assert(doc.Read(input, .() { MetadataMode = .PreserveStyle }) case .Ok);
+		let numbers = scope SerNumbers();
+		Test.Assert(doc.Deserialize(numbers, true) case .Ok);
+		Test.Assert(doc.Serialize(numbers, true) case .Ok);
+		Test.Assert(doc.Write(.. scope String()) == input, doc.Write(.. scope String()));
+		numbers.Ratio = 0.3f;
+		numbers.Ratios[1] = 1e-7f;
+		numbers.Wides[0] = 11;
+		Test.Assert(doc.Serialize(numbers, true) case .Ok);
+		let changed = doc.Write(.. scope String());
+		Test.Assert(changed.StartsWith("Ratio = 0.3 # f\nRatios = [1_0.50, 1e-07, 1e1, nan]\nWide = 10.500\nWides = [11.0, 1.5E+3, -0.0]\nSize = 0x00_FF\n"), changed);
+		let back = scope SerNumbers();
+		Test.Assert(TomlSerializer.Read(changed, back) case .Ok && back.Ratio == 0.3f && back.Ratios[1] == 1e-7f);
+	}
+
+	/// A struct item that fails midway is in the list with what it read, which the list's owner frees
+	/// (test-leaks.sh finds it otherwise).
+	[Test]
+	public static void Lists_StructItemsThatFailMidway()
+	{
+		let people = scope SerPeople();
+		Test.Assert(TomlSerializer.Read("People = [{Name = \"a name long enough to be on the heap by itself\", Age = 1}, {Name = \"another name as long as that, or longer\", Age = \"x\"}]", people) case .Err(let error) && error.mKind == .WrongType);
+		Test.Assert(people.People.Count == 2 && people.People[0].Age == 1 && people.People[1].Name.StartsWith("another"));
 	}
 
 	[Test]
