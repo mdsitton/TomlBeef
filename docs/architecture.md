@@ -532,7 +532,9 @@ the normal path. Output is appended to the caller's `String`, and writing never 
   quoted strings.
 - Strings are basic, except that a value with a backslash or double quote is written as a literal
   string when one can hold it (no `'`, no control characters, tab included), so Windows paths and
-  regexes stay readable (`PrefersLiteral`). Integers are decimal, and floats use roundtrip `"R"` formatting (with `.0`
+  regexes stay readable (`PrefersLiteral`). Text set in code that is not UTF-8 is written with U+FFFD for
+  the bytes at fault (always in a basic string), in either mode: as it is, the document would not read
+  back. A comment of it is refused, like one with a control character. Integers are decimal, and floats use roundtrip `"R"` formatting (with `.0`
   appended when needed). `inf`/`-inf`/`nan` and `-0.0` are kept. Times always include seconds and
   trim trailing zeros from the fraction. An offset of 0 is written as `Z`. Nested containers are
   written inline.

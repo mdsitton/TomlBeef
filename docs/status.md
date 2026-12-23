@@ -17,19 +17,21 @@ one insertion guard in the resolver, allocation-free path walking, `ReleaseCache
 
 | Check | Expected result |
 |-------|-----------------|
-| `beefbuild -test` (Debug checks) | 342/342 pass (one is `ShouldFail`) |
-| `beefbuild -test -config=TestRelease` (Release settings) | 342/342 pass |
+| `beefbuild -test` (Debug checks) | 344/344 pass (one is `ShouldFail`) |
+| `beefbuild -test -config=TestRelease` (Release settings) | 344/344 pass |
 | `bash ./test-leaks.sh` | PASS: no leaks detected |
 | `./test-toml.sh` | 266 valid (semantic JSON match), 503 invalid rejected, exit 0 |
 | `./test-roundtrip.sh` | 266 pass, 0 mismatch, 0 crash, exit 0 |
 | `./test-encoder.sh` | 266 pass (fixture JSON → TOML → JSON), exit 0 |
 | `./test-official-toml.sh` | Upstream toml-test v2.2.0 (requires Go). 1.0: 205 valid, 205 encoder, 474 invalid. 1.1: 214 valid, 214 encoder, 467 invalid. All pass |
 | `bash ./test-codegen.sh` | 10/10 `[TomlObject]` build fixtures as expected (tests/codegen, with a second project depending on TomlBeef) |
-| `bash ./win-test.sh` (Windows, Proton) | 342/342 in Test and TestRelease |
+| `bash ./win-test.sh` (Windows, Proton) | 344/344 in Test and TestRelease |
 | FormatCore's `bash tools/sync.sh <TomlBeef> --check` (run in a FormatCore checkout) | PASS (vendored scripts and AGENTS.md's shared block match FormatCore) |
 | `bash bench/instructions.sh` | The table below (instructions per byte; Release `TomlTester -bench-loop`) |
 
-Instructions per byte, `bash bench/instructions.sh`, after the move onto FormatCore (before: `cd799f0`):
+Instructions per byte, `bash bench/instructions.sh`, after the move onto FormatCore (before: `cd799f0`).
+Since 2026-12-23 basic strings are written in runs: strings 28.9 and mixed 38.0 for writing. (The
+table is from the move; the other figures measure within 4% of it now.)
 
 | Input | document | preserve | stream | stream1k | write |
 |---|---|---|---|---|---|
@@ -73,14 +75,9 @@ Sizes are rough: S ≈ hours, M ≈ a day or two, L ≈ multi-day.
 
 ### Correctness bugs
 
-Found by the audit of 2026-12-23, each reproduced, not fixed yet (add rows, ID `B<n>`, as bugs are
-found):
+None known (add rows, ID `B<n>`, as bugs are found).
 
-| ID | Problem | Size |
-|----|---------|------|
-| B23 | A string set in code that is not valid UTF-8 is written as it is, and the document does not read back (KdlBeef writes U+FFFD for such bytes, JsonBeef's writer fails) | S |
-
-(B14–B22, from the same audit, are fixed, with tests. B1–B13 from the
+(B14–B23, from the audit of 2026-12-23, are fixed, with tests. B1–B13 from the
 [review](review.md) are fixed. Fixed in the move onto FormatCore (2026-10-03), with regression tests:
 the slow-path float parse followed the current culture's decimal separator (FormatCore B2,
 `FloatsIgnoreTheCurrentCulture`); the table index was unseeded (B3, `TableIndexesAreSeededPerTable`);
